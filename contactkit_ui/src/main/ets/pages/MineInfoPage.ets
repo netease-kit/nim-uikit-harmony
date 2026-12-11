@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger, FileUtils } from '@nimkit/common';
 import { V2NIMUser } from '@nimsdk/base';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ComponentContent } from '@kit.ArkUI';
@@ -162,8 +162,7 @@ export struct MineInfoPage {
         const filePathSplit = filePath.split('/')
         const dir = cacheDir + '/' + filePathSplit[filePathSplit.length - 1]
         // 将文件 拷贝到 临时目录
-        const file = fs.openSync(filePath, fs.OpenMode.READ_ONLY)
-        fs.copyFileSync(file.fd, dir)
+        await FileUtils.copyToCache(filePath, cacheDir)
         const task = StorageRepo.createUploadFileTask({
           filePath: dir,
           sceneName: 'nim_default_profile_icon'

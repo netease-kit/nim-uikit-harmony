@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ErrorUtils, TeamRepo } from '@nimkit/chatkit';
 import { CommonEmptyResult, CommonTextInput, NavigationBackBuilder } from '@nimkit/common';
 import { V2NIMTeam, V2NIMTeamType } from '@nimsdk/base';
@@ -34,7 +34,7 @@ export struct SearchTeamPage {
         if (team) {
           this.isEmpty = false
           this.pathStack.pushPath({
-            name: 'TeamProfilePage',
+            name: RouteNames.TEAM_PROFILE_PAGE,
             param: team
           })
         } else {

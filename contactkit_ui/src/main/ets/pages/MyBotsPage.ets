@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   AvatarColorUntil,
   AvatarItem,
@@ -86,7 +86,7 @@ export struct MyBotsPage {
                 this.showLimitDialog()
               } else {
                 this.pathStack.pushPath({
-                  name: 'CreateBotPage',
+                  name: RouteNames.CREATE_BOT_PAGE,
                   onPop: (info: PopInfo) => {
                     this.requestData()
                     const result = info.result as V2NIMUserAIBot | string | undefined
@@ -94,7 +94,7 @@ export struct MyBotsPage {
                       const accid = typeof result === 'string' ? result : (result as V2NIMUserAIBot).accid
                       if (accid && accid.length > 0) {
                         this.pathStack.pushPath({
-                          name: 'BotInfoPage',
+                          name: RouteNames.BOT_INFO_PAGE,
                           param: result, // 带完整 bot 对象传入，避免 BotInfoPage 重复查找
                           onPop: (popInfo: PopInfo) => { this.handleBotInfoResult(popInfo) }
                         })
@@ -122,7 +122,7 @@ export struct MyBotsPage {
               .backgroundColor(Color.White)
               .onClick(() => {
                 this.pathStack.pushPath({
-                  name: 'BotInfoPage',
+                  name: RouteNames.BOT_INFO_PAGE,
                   param: item.accid,
                   onPop: (popInfo: PopInfo) => { this.handleBotInfoResult(popInfo) }
                 })

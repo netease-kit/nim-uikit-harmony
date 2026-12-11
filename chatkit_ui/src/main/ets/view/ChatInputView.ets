@@ -169,12 +169,11 @@ export struct NEChatInputView {
         playMode: PlayMode.Alternate
       },
       autoCancel: true,
+      // 弹窗窗口铺满整屏（含底部安全区），面板内容贴底
+      customStyle: true,
       alignment: DialogAlignment.BottomEnd,
-      backgroundColor: Color.White,
-      cornerRadius: 0,
-      height: '60%',
-      // 不能开启 customStyle：该模式下弹窗 width/height 不生效且区域铺满整屏，@ 列表会挡住左侧内容
-      width: this.selfWidth > 0 ? this.selfWidth : '100%'
+      backgroundColor: Color.Transparent,
+      cornerRadius: 0
     })
     this.chatAitDialogController.open()
   }

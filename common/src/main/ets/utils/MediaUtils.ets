@@ -131,6 +131,12 @@ export class MediaUtils {
           let selectResult = MediaUtils.getMediaInfo(context1, uri);
           console.log("net ease the pick pickerResult is:" + JSON.stringify(result));
           resolve(selectResult);
+        }).catch((err: BusinessError) => {
+          // 取消/失败出口必须结算，否则调用方 await 永远挂起
+          console.log("net ease camera pick failed, code is " + err.code + ", message is " + err.message);
+          let selectResult = new SelectResult();
+          selectResult.errorMsg = `net ease Invoke camera failed, code is ${err.code}, message is ${err.message}`;
+          resolve(selectResult);
         });
 
       } catch (error) {
@@ -161,10 +167,19 @@ export class MediaUtils {
         photoAccessHelper.PhotoKeys.DURATION],
       predicates: predicates
     };
-    let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> =
-      await phAccessHelper.getAssets(fetchOption);
-    // 得到uri对应的PhotoAsset对象，读取文件的部分信息
-    return await fetchResult.getFirstObject();
+    let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined;
+    try {
+      fetchResult = await phAccessHelper.getAssets(fetchOption);
+      // 得到uri对应的PhotoAsset对象，读取文件的部分信息
+      return await fetchResult.getFirstObject();
+    } finally {
+      // 结果集游标必须关闭：成功/空结果/异常三个出口都走这里
+      try {
+        await fetchResult?.close();
+      } catch (err) {
+        // 关闭失败不影响主流程
+      }
+    }
   }
 
   // 获取媒体信息

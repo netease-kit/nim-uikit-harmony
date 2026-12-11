@@ -1,4 +1,4 @@
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ErrorUtils, NEUserWithFriend, IMKitConfigCenter, PersonSelectParam, TeamRepo } from '@nimkit/chatkit'
 import { NECommonUtils } from '@nimkit/common'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
@@ -8,7 +8,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '../model/ConversationOpenIntent'
+} from '@nimkit/common'
 
 @ComponentV2
 export struct ConversationNavigationView {
@@ -202,11 +202,11 @@ export struct ConversationNavigationView {
         qrcode = (parsed['qrCode'] as string) ?? ''
         expireAt = (parsed['expireAt'] as number) ?? 0
       } catch {
-        NECommonUtils.showToast($r('app.string.bot_scan_invalid_qr'))
+        NECommonUtils.showToast($r('app.string.bot_scan_failed_retry'))
         return
       }
       if (qrcode.length <= 0) {
-        NECommonUtils.showToast($r('app.string.bot_scan_invalid_qr'))
+        NECommonUtils.showToast($r('app.string.bot_scan_failed_retry'))
         return
       }
       if (!ErrorUtils.checkNetworkAndToast()) {
@@ -227,12 +227,12 @@ export struct ConversationNavigationView {
         return
       }
       this.openDetail({
-        name: 'BindBotPage',
+        name: RouteNames.BIND_BOT_PAGE,
         param: qrcode,
         onPop: (popInfo: PopInfo) => {
           const bot = popInfo.result as V2NIMUserAIBot | undefined
           if (bot && bot.accid) {
-            this.pathStack.pushPath({ name: 'BotInfoPage', param: bot })
+            this.pathStack.pushPath({ name: RouteNames.BOT_INFO_PAGE, param: bot })
           }
         }
       })
@@ -242,11 +242,11 @@ export struct ConversationNavigationView {
   }
 
   goSearchTeam() {
-    this.openDetail({ name: 'SearchTeamPage' })
+    this.openDetail({ name: RouteNames.SEARCH_TEAM_PAGE })
   }
 
   goAddFriend() {
-    this.openDetail({ name: 'AddFriendPage' })
+    this.openDetail({ name: RouteNames.ADD_FRIEND_PAGE })
   }
 
   groupSelectorCallback = async (selectedList: NEUserWithFriend[]) => {
@@ -272,12 +272,12 @@ export struct ConversationNavigationView {
   goToPersonSelectPage(isGroup: boolean) {
     if (isGroup) {
       this.openDetail({
-        name: 'PersonSelectPage',
+        name: RouteNames.PERSON_SELECT_PAGE,
         param: new PersonSelectParam(this.groupSelectorCallback, [], 200, true)
       })
     } else {
       this.openDetail({
-        name: 'PersonSelectPage',
+        name: RouteNames.PERSON_SELECT_PAGE,
         param: new PersonSelectParam(this.teamSelectorCallback, [], 200, true)
       })
     }
@@ -317,6 +317,6 @@ export struct ConversationNavigationView {
       this.onOpenConversation(intent)
       return
     }
-    this.pathStack.pushPath({ name: 'ChatTeamPage', param: conversationId })
+    this.pathStack.pushPath({ name: RouteNames.CHAT_TEAM_PAGE, param: conversationId })
   }
 }

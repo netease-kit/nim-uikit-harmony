@@ -41,6 +41,12 @@ export class KitReport {
         } else {
           console.error('coreKit server failed', JSON.stringify(err))
         }
+        // 上报是一次性请求，成功/失败都要销毁 client，否则句柄随冷启动累积
+        try {
+          httpClient.destroy()
+        } catch (destroyErr) {
+          console.error('coreKit destroy http client failed', JSON.stringify(destroyErr))
+        }
       })
 
   }

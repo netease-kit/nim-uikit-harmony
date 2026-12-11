@@ -9,6 +9,7 @@ import { Logger } from '@nimkit/common';
 import { NIMMessageInfo } from '../model/NIMMessageInfo';
 import { AIErrorCode } from '@nimkit/chatkit';
 import Hash from '@ohos.file.hash';
+import { image } from '@kit.ImageKit';
 import fs from '@ohos.file.fs';
 import {
   V2NIMMessage,
@@ -62,7 +63,7 @@ import { DateUtils } from './DateUtils';
 import { NEEmojiManager, NEEmojiParseResult } from '../manager/NEEmojiManager';
 import { ChatInfo } from '../model/ChatInfo';
 import { JSON } from '@kit.ArkTS';
-import { ImagesIndexModel, NECommonUtils } from '@nimkit/common';
+import { ImagesIndexModel, NECommonUtils, resolveImageRotation } from '@nimkit/common';
 import { fileUri } from '@kit.CoreFileKit';
 import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import { isCharacterEmoji, isLastCharacterEmoji, openFileWithApp, sliceContent } from '../common/ChatUtils';
@@ -95,7 +96,9 @@ export function getNotificationMessageContent(messageInfo: NIMMessageInfo, chatU
       targetName = targetName + name
     });
 
-    if (attachment.type == V2NIMMessageNotificationType.V2NIM_MESSAGE_NOTIFICATION_TYPE_TEAM_INVITE) {
+    if (attachment.type == V2NIMMessageNotificationType.V2NIM_MESSAGE_NOTIFICATION_TYPE_TEAM_INVITE ||
+      attachment.type == V2NIMMessageNotificationType.V2NIM_MESSAGE_NOTIFICATION_TYPE_SUPER_TEAM_INVITE) {
+      // 超大群邀请与普通群邀请文案一致，缺分支会导致通知内容恒为空、气泡整块不渲染
       let inviteContent = getContext().resourceManager.getStringByNameSync('chat_team_notify_invite_title')
       let inviteJoin = getContext().resourceManager.getStringByNameSync('chat_team_notify_invite_join')
       return fromAccount + inviteContent.toString() + targetName + inviteJoin;
@@ -432,6 +435,8 @@ export function getFileMessageIcon(messageInfo: NIMMessageInfo): Resource {
     if (fileType == undefined) {
       fileType = FileUtils.getFileExtension(fileAttachment.name ?? '')
     }
+    // 发送端可能给出大写的扩展名（如 web 发的 JPG），统一小写后再匹配图标
+    fileType = fileType?.toLowerCase()
 
     if (fileType !== undefined) {
       if (fileType.includes('doc')) {
@@ -573,7 +578,8 @@ export function getAitNodes(startIndex: number, text: string, extension?: string
               // 验证 @ 标记的文本与消息实际内容是否匹配（去除首尾空格后比较）
               if (actualText.trim() === value.text.trim()) {
                 let node: ChatAitNode = {
-                  text: value.text,
+                  // 渲染用消息正文里的实际片段，扩展文案少一个分隔空格时不会把这个字符吞掉
+                  text: actualText,
                   segment: {
                     start: segment.start,
                     end: segment.start + actualText.length - 1,
@@ -712,27 +718,30 @@ export async function getVideoMessageThumbnail(messageInfo: NIMMessageInfo) {
           const uri = fileUri.getUriFromPath(videoAttachment.path)
           // 打开文件
           let file = fs.openSync(uri)
+          let avImageGenerator: media.AVImageGenerator | undefined = undefined
 
-          // 创建AVImageGenerator对象
-          let avImageGenerator: media.AVImageGenerator = await media.createAVImageGenerator()
-          // 设置fdSrc
-          avImageGenerator.fdSrc = file
+          try {
+            // 创建AVImageGenerator对象
+            avImageGenerator = await media.createAVImageGenerator()
+            // 设置fdSrc
+            avImageGenerator.fdSrc = file
 
-          // 初始化入参
-          let timeUs = 0
-          let queryOption = media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC
+            // 初始化入参
+            let timeUs = 0
+            let queryOption = media.AVImageQueryOptions.AV_IMAGE_QUERY_NEXT_SYNC
 
-          // 获取缩略图（promise模式）
-          let pixelMap = await avImageGenerator.fetchFrameByTime(timeUs, queryOption, {
-            width: videoAttachment.width,
-            height: videoAttachment.height
-          })
-
-          // 释放资源（promise模式）
-          avImageGenerator.release()
-          fs.closeSync(file);
-
-          return pixelMap
+            // 获取缩略图（promise模式）
+            return await avImageGenerator.fetchFrameByTime(timeUs, queryOption, {
+              width: videoAttachment.width,
+              height: videoAttachment.height
+            })
+          } finally {
+            // 成功与失败都必须释放：失败分支曾同时泄漏 generator 与 fd
+            if (avImageGenerator !== undefined) {
+              avImageGenerator.release()
+            }
+            fs.closeSync(file)
+          }
         }
       }
     }
@@ -855,6 +864,8 @@ export function contentOfMessage(message: V2NIMMessage): string {
           return resourceManager.getStringSync($r('app.string.msg_type_rtc_video').id)
         }
       }
+      // 无附件通话消息不能贯穿到 CUSTOM 分支；也需给出可读兜底文案，避免气泡空白
+      return resourceManager.getStringSync($r('app.string.chat_msg_unknown_type').id)
     case V2NIMMessageType.V2NIM_MESSAGE_TYPE_CUSTOM:
       if (message.attachment) {
         let type = CustomMessageUtils.typeOfCustomMessage(message.attachment)
@@ -909,20 +920,22 @@ function buildBody(msgList: V2NIMMessage[], chatInfo: ChatInfo): [string, Record
     clearForwardAtMark(msg)
 
     // 保存消息昵称和头像
-    let senderNick = chatInfo.getChatUserShowName(msg.senderId, false, false) // 昵称不取备注和群昵称
+    // 传消息对象而非 senderId：数字人（AI）回复的 senderId 是触发方，展示身份要看 aiConfig.accountId，
+    // 只传 senderId 会让合并转发详情把发送者显示成 @ 数字人的人
+    let senderNick = chatInfo.getChatUserShowName(msg, false, false) // 昵称不取备注和群昵称
     if (msg.serverExtension) {
       let remoteExt = JSON.parse(msg.serverExtension) as object
       if (remoteExt) {
         remoteExt[mergedMessageNickKey] = senderNick
         remoteExt[mergedMessageAvatarKey] =
-          chatInfo.getChatUserAvatarUrl(msg.senderId) ?? chatInfo.getChatUserAvatarName(msg.senderId)
+          chatInfo.getChatUserAvatarUrl(msg) ?? chatInfo.getChatUserAvatarName(msg)
         msg.serverExtension = JSON.stringify(remoteExt)
       }
     } else {
       const remoteExt: Record<string, Object> = {};
       remoteExt[mergedMessageNickKey] = senderNick
       remoteExt[mergedMessageAvatarKey] =
-        chatInfo.getChatUserAvatarUrl(msg.senderId) ?? chatInfo.getChatUserAvatarName(msg.senderId)
+        chatInfo.getChatUserAvatarUrl(msg) ?? chatInfo.getChatUserAvatarName(msg)
       msg.serverExtension = JSON.stringify(remoteExt)
     }
 
@@ -982,11 +995,13 @@ export async function createForwardMessageListFileDetail(messages: V2NIMMessage[
 
   try {
     // 新建并打开文件
-    let file = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-    // 写入一段内容至文件
-    fs.writeSync(file.fd, multiForwardMsg);
-    // 关闭文件
-    fs.closeSync(file);
+    // 异步写入：合并转发内容可能很大，同步写会阻塞 UI 线程
+    let file = await fs.open(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+    try {
+      await fs.write(file.fd, multiForwardMsg);
+    } finally {
+      await fs.close(file);
+    }
 
     // 上传文件
     let fileTask = StorageRepo.createUploadFileTask({
@@ -998,9 +1013,12 @@ export async function createForwardMessageListFileDetail(messages: V2NIMMessage[
       const data: Record<string, Object> = {}
       const url = await StorageRepo.uploadFile(fileTask, () => {
       })
-      if (url) {
-        data["url"] = url
+      if (!url) {
+        // 上传结果为空时不能继续生成消息：否则会发出缺 url 的合并转发，接收方打不开
+        Logger.error('ChatKitUI', 'netease merge forward upload failed, empty url')
+        return undefined
       }
+      data["url"] = url
       if (fs.accessSync(filePath)) {
         const md5 = await Hash.hash(filePath, "md5")
         data["md5"] = md5.toLowerCase()
@@ -1011,8 +1029,9 @@ export async function createForwardMessageListFileDetail(messages: V2NIMMessage[
       // 合并转发消息标题：群聊使用群名称，P2P使用对方昵称（不带备注名，因为转发给其他人时接收方看不到发送方的好友备注）
       const conversationType = ChatKitClient.nim.conversationIdUtil.parseConversationType(chatInfo.conversationId)
       let sessionName: string | undefined
-      if (conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_TEAM) {
-        // 群聊：直接使用群名称
+      if (conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_TEAM ||
+        conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_SUPER_TEAM) {
+        // 群聊/超大群：使用群名称，不能落到 else 分支把 teamId 当会话名
         sessionName = chatInfo.conversationName
       } else {
         // P2P：使用对方的昵称
@@ -1041,10 +1060,16 @@ export async function createForwardMessageListFileDetail(messages: V2NIMMessage[
   } catch (err) {
     Logger.error('ChatKitUI', err)
     NECommonUtils.showToast($r('app.string.chat_multi_forward_failed'))
-    if (fs.accessSync(filePath)) {
-      fs.unlink(filePath)
-    }
     return undefined
+  } finally {
+    // 上传结束（成功 / 失败 / 提前返回）统一删除临时文件，避免留在 cacheDir
+    try {
+      if (fs.accessSync(filePath)) {
+        fs.unlinkSync(filePath)
+      }
+    } catch (unlinkErr) {
+      Logger.warn('ChatKitUI', 'netease unlink forward temp file failed', JSON.stringify(unlinkErr))
+    }
   }
 }
 
@@ -1142,104 +1167,232 @@ export async function downloadAttachment(msg: NIMMessageInfo, path: string, chat
 /*
     获取消息列表中的图片url列表，并返回当前消息的图片的下标，用于图片查看器
    */
-export async function getMessageImageUrls(message?: NIMMessageInfo, chatInfo?: ChatInfo,
-  messages?: NIMMessageInfo[]): Promise<ImagesIndexModel> {
-  let model = new ImagesIndexModel()
-  let messageList = messages
-  if (chatInfo) {
-    messageList = chatInfo.msgList.getMessageList()
+interface ImagePreviewEntry {
+  message: NIMMessageInfo
+  path: string
+  index: number
+  local: boolean
+  uri: string
+}
+
+// 预览占位用的缩略图尺寸，与原实现保持一致
+const PREVIEW_THUMB_SIZE: number = 350
+// 同一张图可能被重复点开/多个入口同时预览，正在下载的路径不重复发起请求
+const previewDownloadInFlight: Set<string> = new Set<string>()
+
+/**
+ * 预览的初始地址：本地已有原图就用 file://（解码时会应用 EXIF 方向），否则先用缩略图占位。
+ */
+function resolveImagePreviewEntry(msg: NIMMessageInfo | undefined): ImagePreviewEntry | undefined {
+  if (msg === undefined || msg.message.messageType !== V2NIMMessageType.V2NIM_MESSAGE_TYPE_IMAGE) {
+    return undefined
   }
-  messageList?.forEach(async (msg) => {
-    if (msg?.message.messageType === V2NIMMessageType.V2NIM_MESSAGE_TYPE_IMAGE) {
-      const imageAttach = msg.message.attachment as V2NIMMessageImageAttachment
-      if (imageAttach) {
-        let path = getMessageAttachmentPath(msg)
+  const imageAttach: V2NIMMessageImageAttachment | undefined =
+    msg.message.attachment as V2NIMMessageImageAttachment
+  if (!imageAttach) {
+    return undefined
+  }
+  const path: string = getMessageAttachmentPath(msg)
+  if (path.length > 0 && fs.accessSync(path)) {
+    return { message: msg, path, index: -1, local: true, uri: fileUri.getUriFromPath(path) }
+  }
+  let imageThumbUrl: string | undefined = undefined
+  if (imageAttach.url) {
+    imageThumbUrl = ChatKitClient.nim.storageUtil?.imageThumbUrl(imageAttach.url, PREVIEW_THUMB_SIZE)
+  }
+  if (imageThumbUrl === undefined) {
+    return undefined
+  }
+  return { message: msg, path, index: -1, local: false, uri: imageThumbUrl }
+}
 
-        // 本地存在（已下载）
-        if (fs.accessSync(path)) {
-          const uri = fileUri.getUriFromPath(path)
-          model.imageUrls.push(uri)
-          // 缓存 PixelMap（本地图片无需使用缓存，传 undefined）
-          model.thumbPixelMaps.push(undefined)
+/**
+ * 先构建可立即渲染的模型（本地原图或缩略图），再后台按「当前图 → 左右邻图 → 其余」的顺序补下载原图。
+ * 打开大图不再等下载，也不会让一次性并发下载把当前这张挤慢。
+ */
+interface ImagePreviewBuildResult {
+  model: ImagesIndexModel;
+  entries: ImagePreviewEntry[];
+}
 
-          // 当前点击的图片
-          if (msg?.message.messageClientId === message?.message.messageClientId) {
-            model.currentIndex = model.imageUrls.length - 1
-          }
-        } else if (imageAttach.url) {
-          // 未下载
-          // 先展示缩略图
-          const imageThumbUrl = ChatKitClient.nim.storageUtil?.imageThumbUrl(imageAttach.url, 350)
-          if (imageThumbUrl) {
-            model.imageUrls.push(imageThumbUrl)
-            // 缓存 PixelMap（用于网络不可用时显示占位图）
-            model.thumbPixelMaps.push(msg.cachedThumbPixelMap)
-
-            // 当前点击的图片
-            if (msg?.message.messageClientId === message?.message.messageClientId) {
-              model.currentIndex = model.imageUrls.length - 1
-            }
-
-            // 下载后替换为原图
-            try {
-              let path = getMessageAttachmentPath(msg)
-              await downloadAttachment(msg, path, chatInfo)
-
-              if (fs.accessSync(path)) {
-                const uri = fileUri.getUriFromPath(path)
-                const imageIndex = model.imageUrls.indexOf(imageThumbUrl)
-                model.imageUrls[imageIndex] = uri
-              }
-            } catch (err) {
-              Logger.info('ChatKitUI', 'netease getMessageImageUrls', err)
-            }
-          }
-        }
-      }
+function buildImagePreviewModel(message: NIMMessageInfo | undefined, messages: NIMMessageInfo[],
+  chatInfo?: ChatInfo): ImagePreviewBuildResult {
+  const model: ImagesIndexModel = new ImagesIndexModel()
+  const pending: ImagePreviewEntry[] = []
+  messages.forEach((msg: NIMMessageInfo) => {
+    const entry = resolveImagePreviewEntry(msg)
+    if (entry === undefined) {
+      return
+    }
+    entry.index = model.imageUrls.length
+    model.imageUrls.push(entry.uri)
+    // 本地原图也带上缓存缩略图：EXIF 转正期间先显示它，避免整块黑屏
+    model.thumbPixelMaps.push(msg.cachedThumbPixelMap)
+    model.thumbUris.push(entry.local ? '' : entry.uri)
+    if (message !== undefined && msg.message.messageClientId === message.message.messageClientId) {
+      model.currentIndex = entry.index
+    }
+    if (!entry.local) {
+      pending.push(entry)
     }
   })
-  return model
+  schedulePreviewDownloads(model, pending, chatInfo)
+  return { model, entries: pending }
+}
+
+/**
+ * 按「当前图 → 左右邻图 → 其余」排序后串行下载，下载完成把对应位置替换成本地 file://。
+ * 模型是 @ObservedV2/@Trace，替换会驱动查看器重渲染出原图。
+ */
+function schedulePreviewDownloads(model: ImagesIndexModel, entries: ImagePreviewEntry[],
+  chatInfo?: ChatInfo): void {
+  if (entries.length === 0) {
+    return
+  }
+  const remaining: ImagePreviewEntry[] = entries.slice()
+  const task = async (): Promise<void> => {
+    while (remaining.length > 0) {
+      // 每次都取「离当前浏览位置最近」的那张：滑动改变 currentIndex 后，
+      // 下一张自然就换成新位置附近的图，等于把下载窗口跟着手指走。
+      const nextEntry: ImagePreviewEntry = pickNearestEntry(remaining, model.currentIndex)
+      const nextIndex: number = remaining.indexOf(nextEntry)
+      if (nextIndex >= 0) {
+        remaining.splice(nextIndex, 1)
+      }
+      await preparePreviewImage(nextEntry, model, chatInfo)
+    }
+  }
+  task().catch((err: Error) => {
+    Logger.info('ChatKitUI', 'preview download task failed |', err.message)
+  })
+}
+
+function pickNearestEntry(entries: ImagePreviewEntry[], currentIndex: number): ImagePreviewEntry {
+  let best: ImagePreviewEntry = entries[0]
+  let bestDistance: number = Math.abs(best.index - currentIndex)
+  for (const entry of entries) {
+    const distance: number = Math.abs(entry.index - currentIndex)
+    // 同距离时优先右侧，和「依次往两边补」的观感一致
+    if (distance < bestDistance || (distance === bestDistance && entry.index > best.index)) {
+      best = entry
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/**
+ * 占位缩略图地址要用 SDK 的能力解析（短链、已有 query、CDN 域名），
+ * 直接拼 ?imageView&thumbnail 对部分链接会 400，预览就只剩黑底。
+ */
+async function preparePreviewImage(entry: ImagePreviewEntry, model: ImagesIndexModel,
+  chatInfo?: ChatInfo): Promise<void> {
+  try {
+    const thumbUri: string = await entry.message.getImageThumbUrl()
+    if (thumbUri.length > 0) {
+      model.thumbUris[entry.index] = thumbUri
+      if (!model.imageUrls[entry.index].startsWith('file://')) {
+        model.imageUrls[entry.index] = thumbUri
+      }
+    }
+  } catch (err) {
+    Logger.info('ChatKitUI', 'preview thumb url resolve failed |', entry.message.getMessageClientId(), err)
+  }
+  await downloadPreviewImage(entry, model, chatInfo)
+}
+
+async function downloadPreviewImage(entry: ImagePreviewEntry, model: ImagesIndexModel,
+  chatInfo?: ChatInfo): Promise<void> {
+  if (entry.path.length === 0) {
+    return
+  }
+  if (previewDownloadInFlight.has(entry.path)) {
+    return
+  }
+  previewDownloadInFlight.add(entry.path)
+  try {
+    if (!fs.accessSync(entry.path)) {
+      await downloadAttachment(entry.message, entry.path, chatInfo)
+    }
+    if (fs.accessSync(entry.path)) {
+      model.imageUrls[entry.index] = fileUri.getUriFromPath(entry.path)
+    }
+  } catch (err) {
+    // 预览下载失败保留缩略图，不影响其它图片继续下载
+    Logger.info('ChatKitUI', 'preview download failed |', entry.message.getMessageClientId(), err)
+  } finally {
+    previewDownloadInFlight.delete(entry.path)
+  }
+}
+
+export async function getMessageImageUrls(message?: NIMMessageInfo, chatInfo?: ChatInfo,
+  messages?: NIMMessageInfo[]): Promise<ImagesIndexModel> {
+  let messageList: NIMMessageInfo[] = []
+  if (chatInfo) {
+    messageList = chatInfo.msgList.getMessageList()
+  } else if (messages !== undefined) {
+    messageList = messages
+  }
+  const built: ImagePreviewBuildResult = buildImagePreviewModel(message, messageList, chatInfo)
+  // 首帧用的地址必须是对的：临时占位地址对短链/带参数的图会 400，先黑一帧再换成正确缩略图
+  await refineCurrentPreviewUri(built.model, built.entries)
+  return built.model
+}
+
+/**
+ * 只为「当前要展示的那张」解析真实缩略图地址（SDK 会处理短链与已有 query），
+ * 其余图片交给后台任务按滑动顺序解析，避免打开时等一堆网络请求。
+ */
+async function refineCurrentPreviewUri(model: ImagesIndexModel, entries: ImagePreviewEntry[]): Promise<void> {
+  const index = model.currentIndex
+  if (index < 0 || index >= model.imageUrls.length) {
+    return
+  }
+  // 左右邻页一起准备：滑动过去时也要"缩略图 + 圆圈"，不能等到滑到才解析/解码
+  const targets: number[] = [index]
+  if (index > 0) {
+    targets.push(index - 1)
+  }
+  if (index + 1 < model.imageUrls.length) {
+    targets.push(index + 1)
+  }
+  await Promise.all(targets.map((i: number) => preparePreviewThumbAt(model, entries, i)))
+}
+
+async function preparePreviewThumbAt(model: ImagesIndexModel, entries: ImagePreviewEntry[],
+  index: number): Promise<void> {
+  const current = model.imageUrls[index]
+  if (current === undefined) {
+    return
+  }
+  if (current.startsWith('file://')) {
+    // 已下载的图直接出原图，不需要占位缩略图
+    return
+  }
+  const entry: ImagePreviewEntry | undefined =
+    entries.find((item: ImagePreviewEntry): boolean => item.index === index)
+  if (entry === undefined) {
+    return
+  }
+  const message: NIMMessageInfo = entry.message
+  try {
+    const thumbUri: string = await message.getImageThumbUrl()
+    if (thumbUri.length > 0) {
+      model.thumbUris[index] = thumbUri
+      if (!model.imageUrls[index].startsWith('file://')) {
+        model.imageUrls[index] = thumbUri
+      }
+    }
+  } catch (err) {
+    Logger.info('ChatKitUI', 'preview thumb url resolve failed |', message.getMessageClientId(), err)
+  }
 }
 
 export async function getMessageImageUrl(message?: NIMMessageInfo, chatInfo?: ChatInfo): Promise<ImagesIndexModel> {
-  let model = new ImagesIndexModel()
-  let messageList = [message]
-  messageList?.forEach(async (msg) => {
-    if (msg?.message.messageType === V2NIMMessageType.V2NIM_MESSAGE_TYPE_IMAGE) {
-      const imageAttach = msg.message.attachment as V2NIMMessageImageAttachment
-      if (imageAttach) {
-        let path = getMessageAttachmentPath(msg)
-
-        // 本地存在（已下载）
-        if (fs.accessSync(path)) {
-          const uri = fileUri.getUriFromPath(path)
-          model.imageUrls.push(uri)
-
-        } else if (imageAttach.url) {
-          // 未下载
-          // 先展示缩略图
-          const imageThumbUrl = ChatKitClient.nim.storageUtil?.imageThumbUrl(imageAttach.url, 350)
-          if (imageThumbUrl) {
-            model.imageUrls.push(imageThumbUrl)
-            // 下载后替换为原图
-            try {
-              let path = getMessageAttachmentPath(msg)
-              await downloadAttachment(msg, path, chatInfo)
-
-              if (fs.accessSync(path)) {
-                const uri = fileUri.getUriFromPath(path)
-                const imageIndex = model.imageUrls.indexOf(imageThumbUrl)
-                model.imageUrls[imageIndex] = uri
-              }
-            } catch (err) {
-              Logger.info('ChatKitUI', 'netease getMessageImageUrl', err)
-            }
-          }
-        }
-      }
-    }
-  })
-  return model
+  const messageList: NIMMessageInfo[] = message === undefined ? [] : [message]
+  const built: ImagePreviewBuildResult = buildImagePreviewModel(message, messageList, chatInfo)
+  await refineCurrentPreviewUri(built.model, built.entries)
+  return built.model
 }
 
 /**

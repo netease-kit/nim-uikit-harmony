@@ -27,23 +27,34 @@ export class MyTeamsViewModel {
     }
   }
   onTeamJoinedFun = (team: V2NIMTeam) => {
-    if (team.isValidTeam) {
-      this.teamList.unshift(team)
+    if (!team.isValidTeam) {
+      return
     }
+    // 重复加入事件不能产生重复条目
+    const existing = this.teamList.findIndex((item: V2NIMTeam) => item.teamId === team.teamId)
+    if (existing >= 0) {
+      this.teamList[existing] = team
+      return
+    }
+    this.teamList.unshift(team)
   }
   onTeamLeftFun = (team: V2NIMTeam, isKicked: boolean) => {
-    for (let index = 0; index < this.teamList.length; index++) {
+    // 倒序删除：正序 splice 会跳过后续元素，重复条目只删掉一条
+    for (let index = this.teamList.length - 1; index >= 0; index--) {
       if (this.teamList[index].teamId === team.teamId) {
         this.teamList.splice(index, 1)
       }
     }
   }
   onTeamInfoUpdatedFun = (team: V2NIMTeam) => {
-    if (team.isValidTeam) {
-      for (let index = 0; index < this.teamList.length; index++) {
-        if (this.teamList[index].teamId === team.teamId) {
-          this.teamList[index] = team
-        }
+    if (!team.isValidTeam) {
+      // 已解散/已退出：必须从列表移除，否则仍可点进聊天页
+      this.onTeamLeftFun(team, false)
+      return
+    }
+    for (let index = 0; index < this.teamList.length; index++) {
+      if (this.teamList[index].teamId === team.teamId) {
+        this.teamList[index] = team
       }
     }
   }

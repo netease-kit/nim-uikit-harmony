@@ -6,6 +6,7 @@
  */
 
 import { ConversationResult } from '@nimkit/chatkit'
+import { Logger } from '@nimkit/common'
 import { V2NIMConversation, V2NIMConversationOption } from '@nimsdk/base'
 import {
   CONVERSATION_GROUP_SELECT_CONVERSATION_LIMIT,
@@ -64,8 +65,14 @@ export class ConversationGroupSelectConversationViewModel {
         this.isMemberFinished = true
         return
       }
+      // 完成态由服务端 finished 决定，不能第一页就写死 true，否则成员超过一页会被截断
+      const previousOffset = this.memberOffset
       this.memberOffset = result.offset
-      this.isMemberFinished = true
+      this.isMemberFinished = result.finished || result.conversationList.length <= 0 ||
+        result.offset === previousOffset
+      if (result.offset === previousOffset && !result.finished) {
+        Logger.warn('ConversationKit', 'group member offset not advanced, stop loading |', this.groupId)
+      }
       const conversations = result.conversationList as V2NIMConversation[]
       conversations.forEach((conversation: V2NIMConversation) => {
         this.currentGroupConversationIds.add(conversation.conversationId)

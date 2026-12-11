@@ -6,7 +6,7 @@
  */
 import { ChatKitClient, TeamMemberWithUser } from '@nimkit/chatkit'
 import { ChatReadReceiptViewModel } from '../viewmodel/ChatReadReceiptViewModel'
-import { AvatarColorUntil, AvatarItem, CommonAvatar, CommonEmptyResult, NavigationBackBuilder } from '@nimkit/common'
+import { AvatarColorUntil, AvatarItem, CommonAvatar, CommonEmptyResult, Logger, NavigationBackBuilder } from '@nimkit/common'
 import { V2NIMMessage } from '@nimsdk/base'
 
 @ComponentV2
@@ -137,6 +137,9 @@ export struct ChatReadReceiptPage {
           .onAttach(() => {
             if (this.viewModel.readReceiptDetail) {
               this.viewModel.getMemberList(this.viewModel.readReceiptDetail.unreadAccountList, false)
+                .catch((error: Error) => {
+                  Logger.error('ChatKitUI', 'net ease load unread member list failed', error)
+                })
             }
 
           })

@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ContactRepo, ErrorUtils } from '@nimkit/chatkit';
 import { CommonEmptyResult, CommonTextInput, NavigationBackBuilder } from '@nimkit/common';
 
@@ -23,7 +23,7 @@ export struct AddFriendPage {
     // 查询自己
     if (event.text === ChatKitClient.getLoginUserId()) {
       this.pathStack.pushPath({
-        name: 'MineInfoPage'
+        name: RouteNames.MINE_INFO_PAGE
       })
       return
     }
@@ -34,7 +34,7 @@ export struct AddFriendPage {
         this.isEmpty = users.length <= 0
         if (!this.isEmpty) {
           this.pathStack.pushPath({
-            name: 'PersonInfoPage',
+            name: RouteNames.PERSON_INFO_PAGE,
             param: event.text
           })
         }

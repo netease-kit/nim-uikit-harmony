@@ -10,6 +10,9 @@ import audio from '@ohos.multimedia.audio';
 import window from '@ohos.window';
 import { getTimeString } from '../utils/TimeUtils';
 import fileIo from '@ohos.file.fs';
+import { Logger } from '../utils/Logger';
+import common from '@ohos.app.ability.common';
+import ApplicationStateChangeCallback from '@ohos.app.ability.ApplicationStateChangeCallback';
 
 // 倍速对象
 interface speedObj {
@@ -86,29 +89,64 @@ export struct VideoItemView {
     this.init()
   }
 
+  // 组件是否已销毁：init() 有多个 await 挂起点，销毁后不能再创建播放器/fd
+  private destroyed: boolean = false
+  // 播放源 fd：openSync 打开后必须显式 closeSync，否则每播一个视频泄漏一个句柄
+  private videoFd: number = -1
+  // 应用级前后台监听：applicationContext 是进程级单例，必须保存引用并在释放时注销
+  private applicationContext?: common.ApplicationContext = undefined
+  private applicationStateObserver: ApplicationStateChangeCallback = {
+    onApplicationForeground: () => {
+      if (this.currentTime > 0 && this.currentTime < this.totalDuration) {
+        this.isPlaying = true
+      }
+    },
+    onApplicationBackground: () => {
+      this.isPlaying = false
+    }
+  }
+
+  private registerApplicationStateObserver(): void {
+    // init() 会被 @Monitor('videoUrl') 反复触发，先注销旧的再注册，避免监听叠加
+    this.unregisterApplicationStateObserver();
+    const applicationContext = getContext(this).getApplicationContext();
+    this.applicationContext = applicationContext;
+    applicationContext.on('applicationStateChange', this.applicationStateObserver);
+  }
+
+  private unregisterApplicationStateObserver(): void {
+    this.applicationContext?.off('applicationStateChange', this.applicationStateObserver);
+    this.applicationContext = undefined;
+  }
+
   aboutToDisappear() {
+    this.destroyed = true;
     this.release();
     this.isLandscape = false;
   }
 
+  /**
+   * init() 的每个 await 之后调用：组件已销毁则把已创建的资源释放掉并返回 true。
+   */
+  private async abortIfDestroyed(): Promise<boolean> {
+    if (!this.destroyed) {
+      return false
+    }
+    await this.release();
+    return true
+  }
+
   // 初始化AVPlayer
   async init(): Promise<void> {
+    if (this.destroyed) {
+      return
+    }
     await this.release();
-    const context = getContext(this);
-    // 获取applicationContext
-    let applicationContext = context.getApplicationContext();
-    // 通过applicationContext注册应用前后台状态监听
-    let that = this
-    applicationContext.on('applicationStateChange', {
-      onApplicationForeground() {
-        if (that.currentTime > 0 && that.currentTime < that.totalDuration) {
-          that.isPlaying = true
-        }
-      },
-      onApplicationBackground() {
-        that.isPlaying = false
-      }
-    });
+    if (await this.abortIfDestroyed()) {
+      return
+    }
+    // 注册应用前后台状态监听（同一实例只保留一份，重复 init 时先注销旧的）
+    this.registerApplicationStateObserver();
 
     // 获取fdSrc用于注册AVPlayer
     // context.resourceManager.getRawFd(this.fileName).then(async (value: resourceManager.RawFileDescriptor) => {
@@ -126,12 +164,21 @@ export struct VideoItemView {
     // 创建avPlayer实例对象
     this.avPlayer = await media.createAVPlayer();
     this.isCreate = true
+    if (await this.abortIfDestroyed()) {
+      return
+    }
     // 创建状态机变化回调函数
     await this.setSourceInfo(); // 视频信息上报函数
     await this.setStateChangeCallback(); // 状态机上报回调函数
-    let fd: number = fileIo.openSync(this.videoUrl, 0o0).fd;
+    if (await this.abortIfDestroyed()) {
+      return
+    }
+    this.videoFd = fileIo.openSync(this.videoUrl, 0o0).fd;
+    if (await this.abortIfDestroyed()) {
+      return
+    }
     this.avPlayer.fdSrc = {
-      fd: fd
+      fd: this.videoFd
     }
   }
 
@@ -148,10 +195,28 @@ export struct VideoItemView {
 
   // 释放AVPlayer资源
   async release() {
+    // 先注销应用级监听，避免弹窗关闭后仍被 applicationContext 持有
+    this.unregisterApplicationStateObserver();
     if (this.isCreate) {
       await this.avPlayer.release();
       this.isCreate = false;
       this.isPlaying = false;
+    }
+    // 播放器释放后再关 fd：释放过程中播放器仍可能读 fd
+    this.closeVideoFd();
+  }
+
+  // 关闭播放源 fd（幂等，重复调用或已被关闭时不抛错）
+  private closeVideoFd(): void {
+    if (this.videoFd < 0) {
+      return
+    }
+    const fd = this.videoFd
+    this.videoFd = -1
+    try {
+      fileIo.closeSync(fd);
+    } catch (e) {
+      Logger.warn('VideoItemView', 'close video fd failed |', fd, e)
     }
   }
 

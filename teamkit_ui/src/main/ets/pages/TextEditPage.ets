@@ -5,7 +5,7 @@
  *
  */
 
-import { NavigationBackBuilder } from '../builder/NavigationBackBuilder'
+import { NavigationBackBuilder } from '@nimkit/common'
 
 export interface TextEditParams {
   content: string

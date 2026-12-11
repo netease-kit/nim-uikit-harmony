@@ -22,8 +22,7 @@ import {
   NECommonUtils,
   resolveEffectiveAppLanguage,
   SUPPORTED_TRANSLATION_LANGUAGES,
-  TranslationLanguageCode
-} from '@nimkit/common';
+  TranslationLanguageCode } from '@nimkit/common';
 import i18n from '@ohos.i18n';
 
 import { NimRepository } from '../ability/NimRepository';
@@ -191,6 +190,7 @@ PersistentStorage.persistProp(CommonConstants.KEY_SETTING_APP_LANGUAGE, AppLangu
 @Entry
 @ComponentV2
 struct Index {
+  static cachedPreferences: preferences.Preferences | null = null
   pathStack: NavPathStack = new NavPathStack()
   @Local showLoginPage: boolean = false
 
@@ -246,9 +246,12 @@ struct Index {
     registerSampleStickerPackages()
     AIUserManager.setProvider(new AIUserAgentProviderImpl())
     // MessageReactionManager.addCustomEmoji(1001, $r('app.media.custom_reaction'), 'sample_custom')
-    let dataPreferences: preferences.Preferences | null = null;
+    let dataPreferences: preferences.Preferences
     const options: preferences.Options = { name: 'imkit_data' };
-    dataPreferences = preferences.getPreferencesSync(getContext(this), options);
+    if (Index.cachedPreferences === null) {
+      Index.cachedPreferences = preferences.getPreferencesSync(getContext(this), options);
+    }
+    dataPreferences = Index.cachedPreferences as preferences.Preferences;
     IMKitConfigCenter.enableLocalConversation = resolveLocalConversationEnabled(
       dataPreferences.getSync(CommonConstants.KEY_SETTING_LOCAL_CONVERSATION, undefined) as boolean | undefined
     )

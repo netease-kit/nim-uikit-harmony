@@ -125,12 +125,15 @@ export class TeamVerifyViewModel {
   limit: number = 100
   finished: boolean = false
   @Trace verifyList: TeamVerifyInfoBean[] = []
+  // 清空代次：清空后自增，用于丢弃清空前发起的在途转换结果
+  private clearGeneration: number = 0
   private disposableBag: DisposableBag = new DisposableBag()
 
   onReceiveTeamJoinActionInfoFun = async (actionInfo: V2NIMTeamJoinActionInfo) => {
     try {
+      const generation = this.clearGeneration
       const bean = await this.convertToVerifyInfoBean(actionInfo, true)
-      if (bean) {
+      if (bean && generation === this.clearGeneration) {
         this.verifyList.unshift(bean)
       }
     } catch (err) {
@@ -155,8 +158,11 @@ export class TeamVerifyViewModel {
           existing.unreadCount += 1
         }
         // 更新时间戳为最新
-        if (actionInfo.timestamp > existing.actionInfo.timestamp) {
+        if (actionInfo.timestamp >= existing.actionInfo.timestamp) {
           existing.actionInfo = actionInfo
+          // 同一条验证消息再次到达（如拒绝后又被邀请/再次申请）时状态要跟着回到待处理，
+          // 否则列表会一直停在旧的「已拒绝」上，用户看不到新的处理按钮
+          existing.actionStatus = actionInfo.actionStatus
         }
         if (move && index !== 0) {
           this.verifyList.splice(index, 1)
@@ -432,6 +438,8 @@ export class TeamVerifyViewModel {
    * 清空所有验证消息
    */
   async clearAll() {
+    // 代次必须在提前返回之前推进：列表为空时仍可能有在途转换，否则清空后旧申请会被写回
+    this.clearGeneration += 1
     if (this.verifyList.length < 1) {
       return
     }

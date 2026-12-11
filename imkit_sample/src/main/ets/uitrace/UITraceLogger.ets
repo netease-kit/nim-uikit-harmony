@@ -24,8 +24,11 @@ async function writeLogger(filePath: string, domain: string, message: string, ev
   const logMessage = `${prefix + ': ' + eventStr}\n`
   console.info(logMessage)
   const file: fs.File = fs.openSync(filePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.APPEND)
-  fs.writeSync(file.fd, logMessage)
-  fs.closeSync(file)
+  try {
+    fs.writeSync(file.fd, logMessage)
+  } finally {
+    fs.closeSync(file)
+  }
 }
 
 class UITraceLogger {
@@ -74,7 +77,7 @@ class UITraceLogger {
       if (fileList.length >= UITraceLogger.LoggerFileEffectivePeriod) {
         fileList.sort((a, b) => a.localeCompare(b))
         let oldestName: string = fileList[0]
-        let oldestFilePath = `${fileDir} + ${oldestName}`
+        let oldestFilePath = `${fileDir}/${oldestName}`
         await fs.unlink(oldestFilePath)
       }
     } catch (e) {

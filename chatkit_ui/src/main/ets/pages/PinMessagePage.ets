@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatTeamInfo } from '../model/ChatTeamInfo';
 import { NIMMessageInfo } from '../model/NIMMessageInfo';
 import { PinMessageComponent } from '../view/PinMessageComponent';
@@ -220,7 +220,7 @@ export struct PinMessagePage {
   forwardMessageClick = () => {
     if (ErrorUtils.checkNetworkAndToast()) {
       this.pathStack.pushPath({
-        name: 'ConversationSelectPage',
+        name: RouteNames.CONVERSATION_SELECT_PAGE,
         param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
       })
     }
@@ -376,7 +376,7 @@ export struct PinMessagePage {
                           let data = CustomMessageUtils.dataOfCustomMessage(attachment)
                           if (data as MergedMessageAttachment) {
                             this.pathStack.pushPath({
-                              name: 'MergeMessageDetailPage',
+                              name: RouteNames.MERGE_MESSAGE_DETAIL_PAGE,
                               param: data as MergedMessageAttachment
                             })
                           }

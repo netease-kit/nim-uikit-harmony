@@ -46,6 +46,8 @@ export class CollectionMessageViewModel {
   private userInfoCache: Map<string, NEUserWithFriend | null> = new Map()
   private teamNameCache: Map<string, string> = new Map()
   private teamMemberCache: Map<string, TeamMemberWithUser | null> = new Map()
+  // 分页锚点必须来自服务端返回的原始集合，不能从展示列表取：整页解析失败时展示列表不增长，会反复请求同一页
+  private lastAnchorCollection: V2NIMCollection | undefined = undefined
 
   // 获取标记列表
   async getCollectionMessageList() {
@@ -53,10 +55,7 @@ export class CollectionMessageViewModel {
       return
     }
 
-    let anchor: V2NIMCollection | undefined = undefined
-    if (this.collectionList.length > 0) {
-      anchor = this.collectionList[this.collectionList.length - 1].collection
-    }
+    const anchor: V2NIMCollection | undefined = this.lastAnchorCollection
 
     let beginTime: number | undefined = undefined
     let endTime: number | undefined = undefined
@@ -74,6 +73,7 @@ export class CollectionMessageViewModel {
 
       this.isFinished = collections.length <= 0
       if (!this.isFinished) {
+        this.lastAnchorCollection = collections[collections.length - 1]
         await this.parseCollectionMessage(collections)
       }
       this.collectionListEmpty = this.collectionList.length <= 0

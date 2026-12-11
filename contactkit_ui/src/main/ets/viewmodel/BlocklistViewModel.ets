@@ -74,7 +74,8 @@ export class BlocklistViewModel {
     try {
       await ContactRepo.removeUserFromBlockList(accountId)
 
-      for (let index = 0, length = this.blockList.length; index < length; index++) {
+      // 从后往前遍历：splice 会缩短数组，缓存长度做上界会导致下标越界
+      for (let index = this.blockList.length - 1; index >= 0; index--) {
         if (this.blockList[index].user?.accountId === accountId) {
           this.blockList.splice(index, 1)
         }

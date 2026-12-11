@@ -406,7 +406,7 @@ export class TeamRepo {
    * @param invitationInfo 邀请入群的信息
    */
   static async rejectInvitation(invitationInfo: V2NIMTeamJoinActionInfo, postscript?: string): Promise<void> {
-    await ChatKitClient.nim.teamService?.rejectInvitation(invitationInfo)
+    await ChatKitClient.nim.teamService?.rejectInvitation(invitationInfo, postscript)
   }
 
   /**
@@ -759,7 +759,10 @@ export class TeamRepo {
       )
       Logger.debug('ChatKit', `TeamRepo getTeamMembersByIds  result = ${teamMemberList.length} `);
     } catch (e) {
-      Logger.error('ChatKit', `TeamRepo getTeamMembersByIds  ${e}`);
+      const error = e as Error
+      Logger.error('ChatKit', `TeamRepo getTeamMembersByIds  ${error.message}`);
+      // 失败不能吞成空数组：调用方（已读回执名单）会静默缺人
+      throw new Error(error.message)
     }
 
     const friendUserCache = NEFriendUserCache.getInstance()
@@ -801,7 +804,6 @@ export class TeamRepo {
     return teamMembers
 
   }
-
 
   /**
    * 根据群成员生成群名

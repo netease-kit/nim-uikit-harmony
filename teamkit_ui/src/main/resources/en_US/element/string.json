@@ -207,6 +207,14 @@
     {
       "name": "team_id",
       "value": "Team ID: "
+    },
+    {
+      "name": "team_dismiss_failed",
+      "value": "Failed to dismiss the group"
+    },
+    {
+      "name": "team_leave_failed",
+      "value": "Failed to leave the group"
     }
   ]
 }

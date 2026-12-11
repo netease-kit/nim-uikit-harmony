@@ -47,6 +47,8 @@ export class ValidationMessageViewModel {
   }
 
   private async processApplicationQueue(): Promise<void> {
+    // 记录本次处理对应的列表实例：清空会把 friendAddApplications 换成新数组
+    const targetList = this.friendAddApplications
     if (this.isProcessingApplication) {
       return
     }
@@ -57,7 +59,7 @@ export class ValidationMessageViewModel {
       if (currentApplication) {
         try {
           const neApplication = await this.convertToNEFriendAddApplication(currentApplication, true)
-          if (neApplication) {
+          if (neApplication && this.friendAddApplications === targetList) {
             this.friendAddApplications.unshift(neApplication)
           }
         } catch (err) {
@@ -300,12 +302,15 @@ export class ValidationMessageViewModel {
   }
 
   async clearAllAddApplication() {
-    if (this.friendAddApplications.length < 1){
+    const hadApplications = this.friendAddApplications.length > 0
+    // 先换新数组并清空队列：在途转换完成后引用不一致，旧结果不会写回
+    this.friendAddApplications = []
+    this.applicationQueue.length = 0
+    if (!hadApplications) {
       return
     }
     try {
       await ContactRepo.clearAllAddApplication()
-      this.friendAddApplications = []
     } catch (err) {
       Logger.info('ContactKit', err)
     }

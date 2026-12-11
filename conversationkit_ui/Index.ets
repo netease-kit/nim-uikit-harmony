@@ -13,8 +13,8 @@ export {
   ConversationRouteKey,
   ConversationRouteKind,
   conversationOpenRegistry
-} from './src/main/ets/model/ConversationOpenIntent'
-export type { ConversationOpenHandler } from './src/main/ets/model/ConversationOpenIntent'
+} from '@nimkit/common'
+export type { ConversationOpenHandler } from '@nimkit/common'
 export { ConversationGroupManagePage } from './src/main/ets/pages/ConversationGroupManagePage'
 export { ConversationGroupNameEditPage } from './src/main/ets/pages/ConversationGroupNameEditPage'
 export { ConversationGroupSelectConversationPage } from './src/main/ets/pages/ConversationGroupSelectConversationPage'

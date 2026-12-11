@@ -207,6 +207,14 @@
     {
       "name": "team_id",
       "value": "群号："
+    },
+    {
+      "name": "team_dismiss_failed",
+      "value": "解散群失败"
+    },
+    {
+      "name": "team_leave_failed",
+      "value": "退出群失败"
     }
   ]
 }

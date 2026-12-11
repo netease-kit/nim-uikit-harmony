@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -73,6 +74,9 @@ export class AIUserManager {
    * 对齐 Android AIUserManager.getAISearchUser()
    */
   static getAISearchUser(): V2NIMAIUser | undefined {
+    if (!FeatureFlags.aiUser) {
+      return undefined
+    }
     return AIUserManager.aiUserProvider?.getAiSearchUser(NEAIUserCache.getAIUserList())
   }
 
@@ -81,6 +85,9 @@ export class AIUserManager {
    * 对齐 Android AIUserManager.getAITranslateUser()
    */
   static getAITranslateUser(): V2NIMAIUser | undefined {
+    if (!FeatureFlags.aiUser) {
+      return undefined
+    }
     return AIUserManager.aiUserProvider?.getAiTranslateUser(NEAIUserCache.getAIUserList())
   }
 
@@ -89,6 +96,9 @@ export class AIUserManager {
    * 对齐 Android AIUserManager.getAITranslateLanguages()
    */
   static getAITranslateLanguages(): string[] {
+    if (!FeatureFlags.aiUser) {
+      return []
+    }
     return AIUserManager.aiUserProvider?.getAiTranslateLanguages(NEAIUserCache.getAIUserList()) ?? []
   }
 
@@ -97,6 +107,9 @@ export class AIUserManager {
    * 对齐 Android AIUserManager.getAIChatUserList()
    */
   static getAIChatUserList(): V2NIMAIUser[] {
+    if (!FeatureFlags.aiUser) {
+      return []
+    }
     return filterAIChatUsers(NEAIUserCache.getAIUserList())
   }
 
@@ -106,6 +119,9 @@ export class AIUserManager {
   }
 
   static isAIUser(accountId?: string): boolean {
+    if (!FeatureFlags.aiUser) {
+      return false
+    }
     if (!accountId || accountId.length === 0) {
       return false
     }

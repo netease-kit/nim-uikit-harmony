@@ -145,7 +145,9 @@ export class NIMMessageInfo {
   }
 
   async parseMessage(message: V2NIMMessage) {
-    this.isReceiveMsg = this.message.senderId != ChatKitClient.getLoginUserId()
+    // 账号失效（loginUserId 为空）时不能把自发消息判成收到消息，否则会驱动对端已读回执
+    const loginUserId = ChatKitClient.getLoginUserId()
+    this.isReceiveMsg = loginUserId ? this.message.senderId !== loginUserId : false
 
     // 解析撤回
     this.revokeInfo = RevokeInfo.parseRevokeInfo(message)
@@ -191,6 +193,14 @@ export class NIMMessageInfo {
   clearReplyInfo(): void {
     this.isReplyMsg = false
     this.replyMsg = undefined
+  }
+
+  // 引用的消息被撤回或删除：保留回复标记，只清空引用内容，让引用区立即展示兜底提示，
+  // 与重新进入会话重新解析后的展示保持一致
+  markReplyTargetMissing(): void {
+    if (this.isReplyMsg) {
+      this.replyMsg = undefined
+    }
   }
 
   async parseReply(message: V2NIMMessage) {

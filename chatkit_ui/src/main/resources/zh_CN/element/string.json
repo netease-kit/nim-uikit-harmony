@@ -369,6 +369,18 @@
       "value": "说话时间太短"
     },
     {
+      "name": "chat_voice_record_failed",
+      "value": "录音启动失败，请重试"
+    },
+    {
+      "name": "chat_message_send_failed",
+      "value": "消息发送失败，请重试"
+    },
+    {
+      "name": "chat_message_send_blocked",
+      "value": "消息已被拦截，未发送"
+    },
+    {
       "name": "chat_read_receipt_title",
       "value": "消息阅读状态"
     },
@@ -554,11 +566,11 @@
     },
     {
       "name": "chat_team_top_permission_all_tips",
-      "value": "置顶消息权限更新为所有人"
+      "value": "更新置顶消息权限为所有人"
     },
     {
       "name": "chat_team_top_permission_manager_tips",
-      "value": "置顶消息权限更新为群主和管理员"
+      "value": "更新置顶消息权限为群主和管理员"
     },
     {
       "name": "chat_message_empty_notification_text",

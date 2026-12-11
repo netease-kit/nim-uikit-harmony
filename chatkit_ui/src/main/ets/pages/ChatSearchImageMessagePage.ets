@@ -4,7 +4,7 @@
  *  found in the LICENSE file.
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   CommonEmptyResult,
   ImagesIndexModel,
@@ -201,7 +201,7 @@ export struct ChatSearchImageMessagePage {
   forwardMessage = () => {
     if (ErrorUtils.checkNetworkAndToast()) {
       this.pathStack.pushPath({
-        name: 'ConversationSelectPage',
+        name: RouteNames.CONVERSATION_SELECT_PAGE,
         param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
       })
     }
@@ -294,6 +294,8 @@ export struct ChatSearchImageMessagePage {
       }
     } catch (err) {
       Logger.error('ChatKitUI', 'ChatSearchImageMessagePage loadMessages error:', err)
+      // 查询失败不能渲染成"无图片"
+      NECommonUtils.showToast($r('app.string.chat_network_error_tips'), Alignment.Center)
     }
   }
 

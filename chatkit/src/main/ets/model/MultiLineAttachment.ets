@@ -48,10 +48,21 @@ export function parseMultiLineAttachment(attachmentStr: string | undefined): Mul
   }
   try {
     const attachment = JSON.parse(attachmentStr) as MultiLineAttachment;
-    if (attachment.type === multiLineMessageCustomType && attachment.data) {
-      return attachment;
+    if (attachment.type !== multiLineMessageCustomType || !attachment.data) {
+      return null;
     }
-    return null;
+    // 原生端（AOS / iOS）发送「仅标题」的换行消息时完全不带 body 字段，
+    // 按空正文归一化；否则整条消息会被判成非换行消息，最终渲染成空白气泡
+    const title: string = typeof attachment.data.title === 'string' ? attachment.data.title : '';
+    const body: string = typeof attachment.data.body === 'string' ? attachment.data.body : '';
+    const normalizedAttachment: MultiLineAttachment = {
+      type: attachment.type,
+      data: {
+        title: title,
+        body: body
+      }
+    };
+    return normalizedAttachment;
   } catch (e) {
     Logger.error('ChatKit', `parseMultiLineAttachment failed: ${e}`);
     return null;

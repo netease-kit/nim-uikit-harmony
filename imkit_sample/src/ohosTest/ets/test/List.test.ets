@@ -6,7 +6,9 @@
  */
 
 import abilityTest from './Ability.test';
+import stringEncodeUtilsTest from './StringEncodeUtils.test';
 
 export default function testsuite() {
   abilityTest();
+  stringEncodeUtilsTest();
 }

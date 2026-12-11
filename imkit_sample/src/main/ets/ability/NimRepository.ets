@@ -64,7 +64,12 @@ export class NimRepository {
 
       ChatKitClient.saveAccountToken(token)
 
-      await ContactRepo.getUserListFromCloud([accountId])
+      // 资料预取是可选步骤：失败不能当作登录失败，否则 SDK 已登录而 UI 不初始化
+      try {
+        await ContactRepo.getUserListFromCloud([accountId])
+      } catch (prefetchError) {
+        console.error('----------- 用户资料预取失败（不影响登录） -----------', prefetchError)
+      }
 
       // chat ui init & login CallKit
       ChatKitUIClient.setInstance(new CallKitClient())

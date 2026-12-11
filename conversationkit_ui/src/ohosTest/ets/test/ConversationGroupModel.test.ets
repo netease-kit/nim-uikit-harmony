@@ -62,10 +62,10 @@ function createConversation(conversationId: string, unreadCount: number, mute: b
 
 function createCloudConversation(conversationId: string, name: string, groupIds?: string[],
   sortOrder: number = 1): V2NIMConversation {
-  const conversation = createConversation(conversationId, 0) as V2NIMConversation
-  conversation.name = name
-  conversation.groupIds = groupIds
-  conversation.sortOrder = sortOrder
+  const conversation = createConversation(conversationId, 0) as V2NIMConversation;
+  (conversation as Object as Record<string, Object>)['name'] = name;
+  (conversation as Object as Record<string, Object | undefined>)['groupIds'] = groupIds;
+  (conversation as Object as Record<string, Object>)['sortOrder'] = sortOrder
   return conversation
 }
 

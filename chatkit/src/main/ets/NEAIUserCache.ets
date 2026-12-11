@@ -53,13 +53,21 @@ export class NEAIUserCache {
   }
 
   public static clear(): void {
-    const instance = NEAIUserCache.getInstance()
+    // 不通过 getInstance() 访问：登出后它会把单例重新创建出来
+    const instance = AppStorage.get<NEAIUserCache>(NEAIUserCache.name)
+    if (!instance) {
+      return
+    }
     instance.aiUserMap.clear()
     instance.mineUser = undefined
   }
 
   public static clearAIUsers(): void {
-    const instance = NEAIUserCache.getInstance()
+    // 与 clear() 一致：只操作已存在的单例，避免登出后被 getInstance() 重新创建
+    const instance = AppStorage.get<NEAIUserCache>(NEAIUserCache.name)
+    if (!instance) {
+      return
+    }
     instance.aiUserMap.clear()
   }
 
@@ -79,9 +87,18 @@ export class NEAIUserCache {
   }
 
   public async load(): Promise<void> {
+    const accountIdBefore = ChatKitClient.getLoginUserId()
+    if (!accountIdBefore) {
+      // 未登录/已登出：不能继续加载，否则 clear() 会在登出后重新 getInstance() 复活缓存
+      return
+    }
     // search from cloud
     const aiUsers: V2NIMAIUser[] = await AIRepo.getAIUserList()
     const userList: V2NIMUser[] = await ContactRepo.getUserListFromCloud([ChatKitClient.getLoginUserId()])
+    if (ChatKitClient.getLoginUserId() !== accountIdBefore) {
+      // 加载期间已切号/登出：丢弃本次结果，避免写入新账号缓存
+      return
+    }
     NEAIUserCache.clear()
     userList.map((user) => {
       if (user.accountId === ChatKitClient.getLoginUserId()) {

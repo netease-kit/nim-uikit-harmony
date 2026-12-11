@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -26,7 +27,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '../model/ConversationOpenIntent'
+} from '@nimkit/common'
 import { AitServer } from '../service/ait/AitService'
 import {
   CloudConversationStrategy,
@@ -111,6 +112,7 @@ struct ConversationPageContent {
       this.conversationGroupViewModel.setDefaultNames(this.resolveDefaultGroupNames())
       this.conversationGroupViewModel.onSelectedGroupDeleted = async (group) => {
         await this.activeViewModel().selectConversationGroup(group)
+        this.resetListScrollToTop()
       }
       this.conversationGroupViewModel.onCustomGroupMembersChanged = async (groupId: string) => {
         await this.activeViewModel().reloadSelectedCustomGroupIfNeeded(groupId)
@@ -231,12 +233,16 @@ struct ConversationPageContent {
     ConversationGroupBar({
       viewModel: this.conversationGroupViewModel,
       onGroupClick: async (group) => {
+        const isGroupChanged = this.conversationGroupViewModel.selectedGroupKey !== group.groupKey
         this.conversationGroupViewModel.selectGroup(group)
         await this.activeViewModel().selectConversationGroup(group)
+        if (isGroupChanged) {
+          this.resetListScrollToTop()
+        }
       },
       onManageClick: () => {
         this.openDetail({
-          name: 'ConversationGroupManagePage',
+          name: RouteNames.CONVERSATION_GROUP_MANAGE_PAGE,
           param: this.conversationGroupViewModel
         })
       }
@@ -372,7 +378,7 @@ struct ConversationPageContent {
       onOpenConversation: this.onOpenConversation,
       onOpenDetail: this.onOpenDetail,
       goSearchPage: (pathStack: NavPathStack) => {
-        this.openDetail({ name: 'SearchPage' })
+        this.openDetail({ name: RouteNames.SEARCH_PAGE })
       }
     })
   }
@@ -393,6 +399,14 @@ struct ConversationPageContent {
 
   private shouldShowConversationGroupBar(): boolean {
     return this.mode === ConversationMode.CLOUD
+  }
+
+  /**
+   * 各分组共用同一个 List，切换分组只是替换过滤后的数据。
+   * 不归零滚动位置的话，新分组会沿用上一个分组已滚到底部的偏移量。
+   */
+  private resetListScrollToTop(): void {
+    this.scroller.scrollEdge(Edge.Top)
   }
 
   private markConversationFirstStable(count: number): void {
@@ -548,7 +562,7 @@ struct ConversationPageContent {
           this.onOpenConversation(intent)
         } else {
           this.pathStack.pushPath({
-            name: 'ChatBotSubSessionListPage',
+            name: RouteNames.CHAT_BOT_SUB_SESSION_LIST_PAGE,
             param: [conversationInfo.conversationId, targetId, displayName]
           })
         }

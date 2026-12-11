@@ -200,8 +200,10 @@ export class ContactRepo {
    * 获取黑名单列表
    */
   static async getBlockList(): Promise<string[]> {
+    // await 之后不取 getInstance()：切号后会把结果写进新账号的缓存
+    const cache = NEFriendUserCache.getInstance()
     const blockList = await ChatKitClient.nim.userService?.getBlockList() ?? []
-    NEFriendUserCache.getInstance().initBlockAccountSet(blockList)
+    cache.initBlockAccountSet(blockList)
     return blockList
   }
 
@@ -275,8 +277,9 @@ export class ContactRepo {
    * 获取好友列表
    */
   static async getFriendList(): Promise<V2NIMFriend[]> {
+    const cache = NEFriendUserCache.getInstance()
     let friendList = await ChatKitClient.nim.friendService?.getFriendList() ?? []
-    NEFriendUserCache.getInstance().loadFriendList(friendList)
+    cache.loadFriendList(friendList)
 
     ContactRepo.initalFriendLetter(friendList)
     return friendList

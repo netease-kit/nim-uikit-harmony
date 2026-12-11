@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -178,14 +179,14 @@ export default function ConversationNavigationCoordinatorTest() {
     it('uses one primary detail slot in split mode and keeps compact navigation animation', 0, () => {
       const splitStack = new FakeNavigationStack()
       ensureAdaptiveDetailPlaceholder(splitStack, true)
-      openPrimaryDetail(splitStack, { name: 'SearchPage' }, true)
-      openPrimaryDetail(splitStack, { name: 'SettingPage' }, true)
+      openPrimaryDetail(splitStack, { name: RouteNames.SEARCH_PAGE }, true)
+      openPrimaryDetail(splitStack, { name: RouteNames.SETTING_PAGE }, true)
       expect(splitStack.names.join(',')).assertEqual('AdaptiveEmptyDetailPage,SettingPage')
       expect(splitStack.animations[0]).assertFalse()
 
       const compactStack = new FakeNavigationStack()
-      openPrimaryDetail(compactStack, { name: 'SearchPage' }, false)
-      openPrimaryDetail(compactStack, { name: 'SettingPage' }, false)
+      openPrimaryDetail(compactStack, { name: RouteNames.SEARCH_PAGE }, false)
+      openPrimaryDetail(compactStack, { name: RouteNames.SETTING_PAGE }, false)
       expect(compactStack.names.join(',')).assertEqual('SearchPage,SettingPage')
       expect(compactStack.animations[0]).assertTrue()
       expect(compactStack.animations[1]).assertTrue()

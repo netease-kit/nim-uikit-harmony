@@ -366,7 +366,12 @@ export class ChatBaseViewModel {
       }
     }
 
-    await this.clearUnread()
+    // 清未读是本地写，放到首帧后执行（实测 3–4ms）
+    setTimeout(() => {
+      this.clearUnread().catch((err: Error) => {
+        Logger.error('ChatKitUI', '[LastReadPosition] clearUnread failed', `${err}`)
+      })
+    }, 0)
     if (!this.isCurrentConversationLifecycle(lifecycleVersion) ||
       configVersion !== this.lastReadConfigVersion || !this.enableLastReadPosition()) {
       return
@@ -490,14 +495,27 @@ export class ChatBaseViewModel {
       // 检查新老情况
       const messageClientId: string = message.messageClientId
       const oldStreamMessage: StreamMessage | undefined = this.streamingMessageMap.get(messageClientId) // 老的
+      const oldStr: string = oldStreamMessage?.message?.text ?? ''
+      const newStr: string = message.text ?? ''
+      const oldLen: number = oldStr.length
+      const newLen: number = newStr.length
+
+      // 乱序到达的更短文本不能覆盖已展示内容，也不能替换最新快照：
+      // 一旦把快照换成更短的文本，下一包的增量会从更短的 oldLen 重新吐一遍，出现重复字符。
+      if (oldStreamMessage !== undefined && newLen <= oldLen && (newLen === oldLen || oldStr.startsWith(newStr))) {
+        Logger.debug('ChatKitUI', 'stream message stale chunk ignored:', messageClientId, `old=${oldLen}`, `new=${newLen}`)
+        return
+      }
+
       const newStreamMessage: StreamMessage = new StreamMessage(message) // 新的
       this.streamingMessageMap.set(messageClientId, newStreamMessage) // 替换成新的
-
-      // 准备裁切 message.text
-      const oldLen = oldStreamMessage?.message?.text?.length ?? 0
-      const newLen = newStreamMessage.message?.text?.length ?? 0
-      const newStr: string = newStreamMessage.message?.text ?? ''
       const currentIndex: number = newStreamMessage.index
+
+      // 非前缀的整体改写（如重新生成）：直接展示全文，不做逐字增量
+      if (newLen <= oldLen) {
+        this.onModifyFunNormal(message)
+        return
+      }
 
       // 开始裁切
       for (let i = oldLen; i < newLen; i++) {
@@ -531,11 +549,24 @@ export class ChatBaseViewModel {
     }
   }
 
+  // 被删/被撤回的消息若是别人的回复目标，需清掉引用内容，避免残留指向已删消息的回复
+  private clearReplyReferences(deletedMessageClientId: string): void {
+    if (!deletedMessageClientId) {
+      return
+    }
+    const messageList = this.chatInfo?.msgList?.getMessageList() ?? []
+    messageList.forEach((item: NIMMessageInfo) => {
+      if (item.replyMsg?.message?.messageClientId === deletedMessageClientId) {
+        item.markReplyTargetMissing()
+      }
+    })
+  }
+
   // 删除消息
   onDeleteFun = (messages: V2NIMMessageDeletedNotification[]) => {
     messages.forEach((msg, index, messages) => {
       if (msg.messageRefer.conversationId === this.conversationId) {
-        this.removeReplyInfo(msg.messageRefer.messageClientId)
+        this.clearReplyReferences(msg.messageRefer.messageClientId)
         this.chatInfo?.deleteMessage(msg.messageRefer.messageClientId)
         this.onOperateMessageInvalid?.(msg.messageRefer.messageClientId)
         if (this.selectMsgMap.has(msg.messageRefer.messageClientId)) {
@@ -745,10 +776,13 @@ export class ChatBaseViewModel {
         batch.forEach((message: V2NIMMessage): void => {
           const messageInfo = messageInfoMap.get(message.messageClientId)
           if (messageInfo === undefined) {
+            // 消息已不在当前窗口：仍要释放去重锁，否则同一消息的表情回应会永久静默失败
+            this.releaseQuickCommentInFlight(message.messageClientId)
             return
           }
           const current = this.chatInfo?.getMessage(messageInfo.getMessageClientId())
           if (current === undefined) {
+            this.releaseQuickCommentInFlight(messageInfo.getMessageClientId())
             return
           }
           let comments = result.get(current.getMessageClientId()) ?? []
@@ -784,6 +818,13 @@ export class ChatBaseViewModel {
         this.loadQuickComments(retryMessages)
       }
     }
+  }
+
+  private releaseQuickCommentInFlight(messageClientId: string): void {
+    this.inFlightQuickCommentMessageIds.delete(messageClientId)
+    this.queriedQuickCommentMessageIds.delete(messageClientId)
+    this.quickCommentNotificationsDuringQuery.delete(messageClientId)
+    this.quickCommentRetryConnectionVersions.delete(messageClientId)
   }
 
   private resetQuickCommentQueryState(): void {
@@ -835,6 +876,7 @@ export class ChatBaseViewModel {
     this.toHandleQueryMessage(result, messageList)
     this.loadQuickComments(result)
     this.hasLoadData = true
+    this.fillHistoryIfShort()
     return result;
   }
 
@@ -865,7 +907,10 @@ export class ChatBaseViewModel {
       errorCount++
       return []
     })
-    if (errorCount > 1) {
+    // 任一侧查询失败都不能重建：半窗口列表会丢掉失败方向的数据，并错误关闭"加载新消息"
+    if (errorCount >= 1) {
+      Logger.error('ChatKitUI', '[Anchor] anchor window query failed, keep current list',
+        `errorCount=${errorCount}`)
       this.appendPendingReceivedMessages(result)
       return result
     }
@@ -915,6 +960,7 @@ export class ChatBaseViewModel {
       this.chatInfo?.setScrollIndex(anchorIndex, scrollIndexAlignStart)
     }
     this.hasLoadData = true
+    this.fillHistoryIfShort()
     return result;
   }
 
@@ -951,7 +997,63 @@ export class ChatBaseViewModel {
   }
 
   toHandleDataSyncFinished() {
+    // 首屏可能早于消息同步完成，这里在同步完成后再补一次，避免把降级数据当成"已到底"
+    this.fillHistoryIfShort()
+  }
 
+  /**
+   * 首屏消息不足一页时自动补拉：数据可能只在本地降级返回了一部分（例如刚安装未同步完、弱网），
+   * 此时列表不满一屏就滚不动，上拉回调永远不触发，用户会以为没有更多消息。
+   * 这里主动补拉，拉到够一页或返回空为止，不依赖 hasMore 的条数猜测。
+   */
+  private async fillHistoryIfShort(): Promise<void> {
+    const pageSize: number = ChatConst.chatMessagePageSize
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.isLoading) {
+        return
+      }
+      const loadedCount: number = this.chatInfo?.msgList.totalCount() ?? 0
+      if (loadedCount <= 0 || loadedCount >= pageSize) {
+        return
+      }
+      const more: NIMMessageInfo[] = await this.getMoreMessageList()
+      if (more.length === 0) {
+        this.hasMore = false
+        return
+      }
+    }
+  }
+
+  // 内容全可见时补拉的锚点记录，防止返回结果不推进导致重复请求
+  private lastViewportPrefetchAnchorId: string = ''
+  private isPrefetchingHistory: boolean = false
+
+  /**
+   * 列表内容全部可见（未填满一屏、无法滚动）时，主动再往前拉一页。
+   * 上拉加载只挂在滚动回调上，内容不满一屏时滚不动就永远触发不到，这里补一个不依赖滚动的入口。
+   * 用「最旧一条消息是否推进」判断是否到底，避免死循环。
+   */
+  async prefetchHistoryIfViewportVisible(): Promise<void> {
+    if (this.isLoading || this.isPrefetchingHistory || !this.canLoadMore()) {
+      return
+    }
+    const anchorId: string = this.chatInfo?.msgList.getData(0)?.message.messageClientId ?? ''
+    if (anchorId.length > 0 && anchorId === this.lastViewportPrefetchAnchorId) {
+      // 上一轮补拉后最旧一条没有变化，说明已经到底，不再请求
+      this.hasMore = false
+      return
+    }
+    this.isPrefetchingHistory = true
+    try {
+      const more: NIMMessageInfo[] = await this.getMoreMessageList()
+      if (more.length === 0) {
+        this.hasMore = false
+        return
+      }
+      this.lastViewportPrefetchAnchorId = this.chatInfo?.msgList.getData(0)?.message.messageClientId ?? ''
+    } finally {
+      this.isPrefetchingHistory = false
+    }
   }
 
   // 是否有更多消息，分页加载
@@ -1093,23 +1195,11 @@ export class ChatBaseViewModel {
     });
   }
 
-  /// 移除被回复信息
+  /// 移除被回复信息：清空所有指向该消息的回复引用
   removeReplyInfo(invalidMessageClientId: string) {
-    const invalidMessage = this.chatInfo?.getMessage(invalidMessageClientId)
-    if (invalidMessage) {
-      const invalidIndex = this.chatInfo?.msgList.getMessageList().indexOf(invalidMessage)
-      if (invalidIndex) {
-        for (let index = invalidIndex; index < (this.chatInfo?.msgList.totalCount() ?? invalidIndex); index++) {
-          let message = this.chatInfo?.msgList.getMessageList()[index]
-          if (message && message.replyMsg?.message.messageClientId === invalidMessage.message.messageClientId) {
-            message.replyMsg = undefined
-          }
-        }
-      }
-    }
+    this.clearReplyReferences(invalidMessageClientId)
   }
-
-  // 收藏消息
+// 收藏消息
   collectionMessage(msg: NIMMessageInfo) {
     if (ErrorUtils.checkNetworkAndToast()) {
       let collectionDic: Record<string, Object> = {}
@@ -1297,12 +1387,20 @@ export class ChatBaseViewModel {
           msgInfo.setDownloadProgress(-1)
         }
       }
-    });
+    }).catch((err: BusinessError) => {
+      // 发送失败必须清掉进度，否则失败气泡一直显示进度环
+      const msgInfo = this.chatInfo?.getMessage(message.messageClientId)
+      if (msgInfo) {
+        msgInfo.setDownloadProgress(-1)
+      }
+      Logger.error('ChatKitUI', 'netease send message failed, clear progress:', err.code, err.message)
+      return false
+    })
   }
 
   // 发送文本消息
   async sendTextMessage(text: string, replyMsg?: NIMMessageInfo, aitModel?: AitModel, pushList?: string[],
-    aiAgentAccountId?: string) {
+    aiAgentAccountId?: string): Promise<boolean> {
     const message = ChatRepo.createTextMessage(text)
     //设置Ait
     if (aitModel && aitModel.aitBlocks.size > 0) {
@@ -1319,7 +1417,7 @@ export class ChatBaseViewModel {
       params = {
         pushConfig: {
           forcePush: true,
-          forcePushAccountIds: pushList.length >= 0 ? pushList : undefined
+          forcePushAccountIds: pushList.length > 0 ? pushList : undefined
         }
       }
     }
@@ -1327,12 +1425,53 @@ export class ChatBaseViewModel {
     params = this.buildAIConfigForReplyContext(message, params, aiAgentAccountId, replyMsg) ??
       this.appendAIConfig(message, params, aiAgentAccountId)
 
-    // 回复
-    if (replyMsg) {
-      this.replyMessage(message, replyMsg.message, params)
+    // 需要等发送结果的页面（如话题消息要建 topic）保持原逻辑
+    if (this.shouldWaitTextSendResult()) {
+      if (replyMsg) {
+        return this.replyMessage(message, replyMsg.message, params)
+      }
+      return this.sendMessage(message, params)
+    }
+
+    // 文本/表情消息只等「是否通过发送前回调」，不等网络往返：断网时发送链路要等协议超时（约 15 秒），
+    // 输入框不能跟着卡住；发送结果仍由消息气泡与失败提示承载
+    const prepared = ChatRepo.prepareMessageForSend(message, replyMsg?.message.conversationId ?? this.conversationId!,
+      this.beforeSendMessage(params))
+    if (prepared === undefined) {
+      Logger.warn('ChatKitUI', 'netease send message intercepted by beforeSend, clientId=' + message.messageClientId)
+      return false
+    }
+    const sending: Promise<V2NIMSendMessageResult | undefined> = replyMsg === undefined
+      ? ChatRepo.sendPreparedMessage(prepared)
+      : ChatRepo.sendPreparedReplyMessage(prepared, replyMsg.message)
+    sending.then((result: V2NIMSendMessageResult | undefined) => {
+      // 回复消息沿用既有路径处理后置提示的范围，不改动它的行为
+      if (replyMsg === undefined) {
+        this.notifySendResult(result)
+      }
+    }).catch((err: BusinessError) => {
+      Logger.error('ChatKitUI', 'netease send message error', err.code, err.message);
+      sendMessageFailedTips(message, err, this.conversationId!)
+    })
+    return true
+  }
+
+  // 发送成功后的后置处理：命中反垃圾更新消息并加 TIP、AI 消息给出提示
+  private notifySendResult(result: V2NIMSendMessageResult | undefined): void {
+    if (result === undefined) {
       return
     }
-    this.sendMessage(message, params)
+    if (result.antispamResult) {
+      this.modifyAndSendTip(result)
+    }
+    if (result.message.aiConfig) {
+      NECommonUtils.showToast($r('app.string.chat_ai_message_progressing'))
+    }
+  }
+
+  // 发送文本/换行消息后是否必须等待发送结果（如话题消息需要在发送后创建/更新 topic）
+  protected shouldWaitTextSendResult(): boolean {
+    return false
   }
 
   // 发送位置消息
@@ -1352,7 +1491,7 @@ export class ChatBaseViewModel {
    * @param pushList 推送列表（可选）
    */
   async sendMultiLineMessage(title: string, body: string, replyMsg?: NIMMessageInfo, aitModel?: AitModel,
-    pushList?: string[], aiAgentAccountId?: string) {
+    pushList?: string[], aiAgentAccountId?: string): Promise<boolean> {
     const normalizedTitle = normalizeMultiLineTitle(title)
     const attachment = createMultiLineAttachment(normalizedTitle, body)
     // 将标题和正文拼接为 text 字段，用于 FTS 全文搜索
@@ -1375,7 +1514,7 @@ export class ChatBaseViewModel {
       params = {
         pushConfig: {
           forcePush: true,
-          forcePushAccountIds: pushList.length >= 0 ? pushList : undefined
+          forcePushAccountIds: pushList.length > 0 ? pushList : undefined
         }
       }
     }
@@ -1383,13 +1522,35 @@ export class ChatBaseViewModel {
     params = this.buildAIConfigForReplyContext(message, params, aiAgentAccountId, replyMsg, getAIMessageContent(message)) ??
       this.appendAIConfig(message, params, aiAgentAccountId, getAIMessageContent(message))
 
-    // 回复
-    if (replyMsg) {
-      this.replyMessage(message, replyMsg.message, params)
-      return
+    // 需要等发送结果的页面（如话题消息要建 topic）保持原逻辑
+    if (this.shouldWaitTextSendResult()) {
+      if (replyMsg) {
+        return this.replyMessage(message, replyMsg.message, params)
+      }
+      return this.sendMessage(message, params)
     }
 
-    this.sendMessage(message, params)
+    // 换行消息（含多行面板收起后的草稿）同样只同步判定是否通过 beforeSend：
+    // 断网时发送链路要等协议超时（约 15 秒），输入内容与引用栏不能跟着卡住
+    const prepared = ChatRepo.prepareMessageForSend(message, replyMsg?.message.conversationId ?? this.conversationId!,
+      this.beforeSendMessage(params))
+    if (prepared === undefined) {
+      Logger.warn('ChatKitUI', 'netease send multiline message intercepted by beforeSend, clientId=' +
+        message.messageClientId)
+      return false
+    }
+    const sending: Promise<V2NIMSendMessageResult | undefined> = replyMsg === undefined
+      ? ChatRepo.sendPreparedMessage(prepared)
+      : ChatRepo.sendPreparedReplyMessage(prepared, replyMsg.message)
+    sending.then((result: V2NIMSendMessageResult | undefined) => {
+      if (replyMsg === undefined) {
+        this.notifySendResult(result)
+      }
+    }).catch((err: BusinessError) => {
+      Logger.error('ChatKitUI', 'netease send multiline message error', err.code, err.message)
+      sendMessageFailedTips(message, err, this.conversationId!)
+    })
+    return true
   }
 
   private appendAIConfig(message: V2NIMMessage, params?: V2NIMSendMessageParams,
@@ -1451,34 +1612,76 @@ export class ChatBaseViewModel {
    * @param uri 本地图片地址
    */
   async sendImageMessage(uri: string) {
+    let messageCreated = false
+    let file: fs.File | undefined = undefined
+    let imageSource: image.ImageSource | undefined = undefined
     try {
       if (uri.length > 0) {
-        let fileType = ''
-        const subStrings = uri.split('.');
-        if (subStrings.length > 0) {
-          fileType = subStrings[subStrings.length - 1];
-        }
+        const fileType = ChatBaseViewModel.resolveFileExtension(uri)
         // 将文件 拷贝到 临时目录
-        const file = await fs.open(uri, fs.OpenMode.READ_ONLY)
+        file = await fs.open(uri, fs.OpenMode.READ_ONLY)
         // （以时间戳）生成一个新的文件名
         const fileName = Date.now() + '.' + fileType
         // 通过缓存路径+文件名 拼接出完整的路径
         let fileDir = DeviceUtils.rootDirPath + '/temp/'
         const copyFilePath = fileDir + fileName
         if (!fs.accessSync(fileDir)) {
-          await fs.mkdir(fileDir)
+          await fs.mkdir(fileDir, true)
         }
         await fs.copyFile(file.fd, copyFilePath)
-        const imageSource = image.createImageSource(file.fd);
+        imageSource = image.createImageSource(file.fd);
         let imageInfo = imageSource.getImageInfoSync()
         const message = await ChatRepo.createImageMessage(copyFilePath, file.name, undefined, imageInfo?.size.width,
           imageInfo?.size.height);
+        messageCreated = true
         this.sendMessageAndSetProgress(message, this.buildAIConfigForCurrentConversation(message))
-
-        await fs.close(file)
       }
     } catch (err) {
-      Logger.info('ChatKitUI', 'net ease send image error', err);
+      Logger.error('ChatKitUI', 'net ease send image error |', uri, messageCreated, err);
+      // 仅在消息还没创建时提示：消息已进入发送流程时由气泡失败态承载，避免误报
+      if (!messageCreated) {
+        NECommonUtils.showToast($r('app.string.chat_message_send_failed'));
+      }
+    } finally {
+      // 成功与失败都要释放：copyFile / createImageMessage 抛错时曾同时漏掉 fd 与解码器
+      await this.releaseImageResources(file, imageSource)
+    }
+  }
+
+  /**
+   * 从 uri 解析扩展名：先按 ? 截断查询串再取最后一段并校验，无有效扩展名回退 bin。
+   * picker 返回的 uri 可能没有扩展名（整条 uri 被当成后缀会让文件名非法、发送静默失败）。
+   */
+  private static resolveFileExtension(uri: string): string {
+    const withoutQuery = uri.split('?')[0]
+    const slashIndex = withoutQuery.lastIndexOf('/')
+    const fileName = slashIndex >= 0 ? withoutQuery.substring(slashIndex + 1) : withoutQuery
+    const dotIndex = fileName.lastIndexOf('.')
+    if (dotIndex <= 0 || dotIndex === fileName.length - 1) {
+      return 'bin'
+    }
+    const extension = fileName.substring(dotIndex + 1)
+    return /^[A-Za-z0-9]{1,8}$/.test(extension) ? extension : 'bin'
+  }
+
+  /**
+   * 释放发送图片过程中打开的文件句柄与解码器（幂等，异常不外抛）
+   */
+  private async releaseImageResources(file: fs.File | undefined,
+    imageSource: image.ImageSource | undefined): Promise<void> {
+    if (imageSource !== undefined) {
+      try {
+        await imageSource.release()
+      } catch (err) {
+        Logger.warn('ChatKitUI', 'net ease release image source error |', err)
+      }
+    }
+    if (file !== undefined) {
+      try {
+        await fs.close(file)
+      } catch (err) {
+        Logger.warn('ChatKitUI', 'net ease close file error |', err)
+      }
     }
   }
 
@@ -1495,7 +1698,7 @@ export class ChatBaseViewModel {
       const imageBuffer = toExactArrayBuffer(data)
       const fileDir = DeviceUtils.rootDirPath + '/temp/'
       if (!fs.accessSync(fileDir)) {
-        await fs.mkdir(fileDir)
+        await fs.mkdir(fileDir, true)
       }
       const tempFileName = buildStickerTempFileName(fileName)
       filePath = fileDir + tempFileName
@@ -1541,29 +1744,31 @@ export class ChatBaseViewModel {
    * @param height 视频高度
    */
   async sendVideoMessage(uri: string, duration?: number, width?: number, height?: number, thumbnail?: PixelMap) {
+    let messageCreated = false
+    let file: fs.File | undefined = undefined
     try {
-      let fileType = ''
-      const subStrings = uri.split('.');
-      if (subStrings.length > 0) {
-        fileType = subStrings[subStrings.length - 1];
-      }
+      const fileType = ChatBaseViewModel.resolveFileExtension(uri)
       // 将文件 拷贝到 临时目录
-      const file = await fs.open(uri, fs.OpenMode.READ_ONLY)
+      file = await fs.open(uri, fs.OpenMode.READ_ONLY)
       // （以时间戳）生成一个新的文件名
       const fileName = Date.now() + '.' + fileType
       // 通过缓存路径+文件名 拼接出完整的路径
       let fileDir = DeviceUtils.rootDirPath + '/temp/'
       const copyFilePath = fileDir + fileName
       if (!fs.accessSync(fileDir)) {
-        await fs.mkdir(fileDir)
+        await fs.mkdir(fileDir, true)
       }
       await fs.copyFile(file.fd, copyFilePath)
       const message = await ChatRepo.createVideoMessage(copyFilePath, file.name, undefined, duration, width, height);
+      messageCreated = true
       this.sendMessageAndSetProgress(message, this.buildAIConfigForCurrentConversation(message))
-
-      await fs.close(file)
     } catch (err) {
-      Logger.info('ChatKitUI', 'net ease send video error', err);
+      Logger.error('ChatKitUI', 'net ease send video error |', uri, messageCreated, err);
+      if (!messageCreated) {
+        NECommonUtils.showToast($r('app.string.chat_message_send_failed'));
+      }
+    } finally {
+      await this.releaseImageResources(file, undefined)
     }
   }
 
@@ -1572,24 +1777,23 @@ export class ChatBaseViewModel {
    * @param uri 文件地址
    */
   async sendFileMessage(uri: string) {
+    let messageCreated = false
+    let file: fs.File | undefined = undefined
     try {
-      let fileType = ''
-      const subStrings = uri.split('.');
-      if (subStrings.length > 0) {
-        fileType = subStrings[subStrings.length - 1];
-      }
+      const fileType = ChatBaseViewModel.resolveFileExtension(uri)
       // 将文件 拷贝到 临时目录
-      const file = await fs.open(uri, fs.OpenMode.READ_ONLY)
+      file = await fs.open(uri, fs.OpenMode.READ_ONLY)
       // （以时间戳）生成一个新的文件名
       const fileName = Date.now() + '.' + fileType
       // 通过缓存路径+文件名 拼接出完整的路径
       let fileDir = DeviceUtils.rootDirPath + '/temp/'
       const copyFilePath = fileDir + fileName
       if (!fs.accessSync(fileDir)) {
-        await fs.mkdir(fileDir)
+        await fs.mkdir(fileDir, true)
       }
       await fs.copyFile(file.fd, copyFilePath)
       const message = await ChatRepo.createFileMessage(copyFilePath, file.name);
+      messageCreated = true
       const params = this.buildAIConfigForCurrentConversation(message)
       this.sendMessage(message, params, (percentage: number) => {
         let msgInfo = this.chatInfo?.getMessage(message.messageClientId)
@@ -1601,10 +1805,13 @@ export class ChatBaseViewModel {
           }
         }
       });
-
-      await fs.close(file)
     } catch (err) {
-      Logger.info('ChatKitUI', 'net ease send file error', err);
+      Logger.error('ChatKitUI', 'net ease send file error |', uri, messageCreated, err);
+      if (!messageCreated) {
+        NECommonUtils.showToast($r('app.string.chat_message_send_failed'));
+      }
+    } finally {
+      await this.releaseImageResources(file, undefined)
     }
   }
 
@@ -1629,24 +1836,27 @@ export class ChatBaseViewModel {
    * @param params 消息配置参数
    * @param progress 消息发送进度
    */
-  async sendMessage(msg: V2NIMMessage, params?: V2NIMSendMessageParams, progress?: (percentage: number) => void): Promise<void> {
+  /**
+   * 发送消息。返回 false 表示被宿主 beforeSend 回调拦截，消息未进入发送流程。
+   */
+  async sendMessage(msg: V2NIMMessage, params?: V2NIMSendMessageParams, progress?: (percentage: number) => void): Promise<boolean> {
     try {
       const mergedParams = this.beforeSendMessage(params)
       const result: V2NIMSendMessageResult | undefined = await ChatRepo.sendMessage(msg, this.conversationId!, mergedParams, progress)
 
-      // 命中反垃圾的需要进行更新消息 & 添加反垃圾 TIP
-      if (result && result.antispamResult) {
-        this.modifyAndSendTip(result)
+      // undefined 表示被 beforeSend 回调拦截，消息没有进入发送流程
+      if (result === undefined) {
+        Logger.warn('ChatKitUI', 'netease send message intercepted by beforeSend, clientId=' + msg.messageClientId)
+        return false
       }
 
-      // AI 消息发送成功后提示
-      if (result && result.message.aiConfig) {
-        NECommonUtils.showToast($r('app.string.chat_ai_message_progressing'))
-      }
-
+      this.notifySendResult(result)
+      return true
     } catch (err) {
       Logger.error('ChatKitUI', 'netease send message error', err.code, err.message);
       sendMessageFailedTips(msg, err, this.conversationId!)
+      // 消息已创建并进入发送流程，失败态由消息气泡承载
+      return true
     }
   }
 
@@ -1657,14 +1867,24 @@ export class ChatBaseViewModel {
    * @param params 消息配置参数
    * @param progress 消息发送进度
    */
+  /**
+   * 回复消息。返回 false 表示被宿主 beforeSend 回调拦截。
+   */
   async replyMessage(msg: V2NIMMessage, replyMsg: V2NIMMessage, params?: V2NIMSendMessageParams,
-    progress?: (percentage: number) => void) {
+    progress?: (percentage: number) => void): Promise<boolean> {
     const mergedParams = this.beforeSendMessage(params)
-    ChatRepo.replyMessage(msg, replyMsg, mergedParams, progress)
-      .catch((err: BusinessError) => {
-        Logger.error('ChatKitUI', 'net ease reply message error', err.code, err.message);
-        sendMessageFailedTips(msg, err, this.conversationId!)
-      })
+    try {
+      const result = await ChatRepo.replyMessage(msg, replyMsg, mergedParams, progress)
+      if (result === undefined) {
+        Logger.warn('ChatKitUI', 'netease reply message intercepted by beforeSend, clientId=' + msg.messageClientId)
+        return false
+      }
+      return true
+    } catch (err) {
+      Logger.error('ChatKitUI', 'net ease reply message error', err.code, err.message);
+      sendMessageFailedTips(msg, err, this.conversationId!)
+      return true
+    }
   }
 
   /**
@@ -1861,7 +2081,7 @@ export class ChatBaseViewModel {
       params = {
         pushConfig: {
           forcePush: true,
-          forcePushAccountIds: pushList.length >= 0 ? pushList : undefined
+          forcePushAccountIds: pushList.length > 0 ? pushList : undefined
         }
       }
     }

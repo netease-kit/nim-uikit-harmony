@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -341,7 +342,7 @@ export struct ConversationGroupManagePage {
 
   private openSettingPage(group: ConversationGroupInfo): void {
     this.pathStack.pushPath({
-      name: 'ConversationGroupSettingPage',
+      name: RouteNames.CONVERSATION_GROUP_SETTING_PAGE,
       param: new ConversationGroupRouteParam(this.viewModel, group)
     })
   }

@@ -55,6 +55,14 @@
       "data": {
         "description": "this is team member selector page"
       }
+    },
+    {
+      "name": "TextEditPage",
+      "pageSourceFile": "src/main/ets/pages/TextEditPage.ets",
+      "buildFunction": "TextEditPageBuilder",
+      "data": {
+        "description": "this is text edit page"
+      }
     }
   ]
 }

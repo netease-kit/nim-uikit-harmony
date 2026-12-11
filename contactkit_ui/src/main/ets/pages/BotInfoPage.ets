@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ErrorUtils } from '@nimkit/chatkit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -24,7 +24,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 
 @ComponentV2
 export struct BotInfoPage {
@@ -158,8 +158,12 @@ export struct BotInfoPage {
           .width('100%').height(64)
           .padding({ left: 16, right: 16 })
           .onClick(() => {
+            // bot 可能尚未加载完成，不能把 undefined 当路由参数推给编辑页
+            if (!this.viewModel.bot) {
+              return
+            }
             this.pathStack.pushPath({
-              name: 'EditBotPage',
+              name: RouteNames.EDIT_BOT_PAGE,
               param: this.viewModel.bot,
               onPop: (popInfo: PopInfo) => { this.handleEditBotResult(popInfo) }
             })
@@ -174,7 +178,7 @@ export struct BotInfoPage {
         // 第二组：查看配置串 / 刷新Token
         Column() {
           this.MenuRow($r('app.string.bot_config'), () => {
-            this.pathStack.pushPath({ name: 'BotConfigPage', param: this.viewModel.accid })
+            this.pathStack.pushPath({ name: RouteNames.BOT_CONFIG_PAGE, param: this.viewModel.accid })
           })
           Divider().strokeWidth(0.5).color('#F0F0F0').margin({ left: 16 })
 
@@ -213,7 +217,7 @@ export struct BotInfoPage {
             if (conversationOpenRegistry.open(intent)) {
               return
             }
-            this.pathStack.pushPath({ name: 'ChatBotSubSessionListPage', param: botSubSessionParams })
+            this.pathStack.pushPath({ name: RouteNames.CHAT_BOT_SUB_SESSION_LIST_PAGE, param: botSubSessionParams })
           })
         }
         .backgroundColor(Color.White)

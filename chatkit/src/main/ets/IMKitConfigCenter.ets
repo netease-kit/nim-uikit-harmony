@@ -72,9 +72,9 @@ export class IMKitConfigCenter {
    */
   @Trace static enableAIStream: boolean = true;
   /**
-   * 是否启用 AI 助聊功能
+   * 是否启用 AI 助聊功能（默认关闭，输入框不再展示 AI 助聊入口）
    */
-  @Trace static enableAIChatHelper: boolean = true;
+  @Trace static enableAIChatHelper: boolean = false;
   /**
    * 是否启用 AI 划词搜索功能
    */

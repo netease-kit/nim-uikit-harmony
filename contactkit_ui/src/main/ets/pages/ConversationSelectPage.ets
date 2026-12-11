@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   AvatarColorUntil,
   AvatarItem,
@@ -204,7 +204,7 @@ export struct ConversationSelectPage {
               .backgroundColor(Color.White)
               .onClick(() => {
                 this.pathStack.pushPath({
-                  name: 'ConversationSelectedPage',
+                  name: RouteNames.CONVERSATION_SELECTED_PAGE,
                   param: new ConversationSelectedParam(this.selectedList, this.removeButtonAction)
                 })
               })

@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -48,8 +49,11 @@ export class UserAIBotManager {
     if (!bot?.accid) {
       return
     }
+    // 已删除的 bot 不能被在途响应写回缓存，否则会话入口会把已删 bot 又当成有效对象
+    if (UserAIBotManager.isDeletedUserAIBot(bot.accid)) {
+      return
+    }
     UserAIBotManager.userAIBotMap.set(bot.accid, bot)
-    UserAIBotManager.clearDeletedUserAIBot(bot.accid)
   }
 
   private static cacheUserAIBotList(bots?: V2NIMUserAIBot[]): void {
@@ -63,6 +67,9 @@ export class UserAIBotManager {
   }
 
   static getCachedUserAIBot(accid: string): V2NIMUserAIBot | undefined {
+    if (!FeatureFlags.bot) {
+      return undefined
+    }
     if (!accid) {
       return undefined
     }
@@ -74,6 +81,9 @@ export class UserAIBotManager {
   }
 
   static async isUserAIBot(accid: string): Promise<boolean> {
+    if (!FeatureFlags.bot) {
+      return false
+    }
     if (!accid || UserAIBotManager.isDeletedUserAIBot(accid)) {
       return false
     }
@@ -91,6 +101,9 @@ export class UserAIBotManager {
   }
 
   static async createUserAIBot(params: V2NIMCreateUserAIBotParams): Promise<V2NIMCreateUserAIBotResult> {
+    if (!FeatureFlags.bot) {
+      throw new Error('bot feature is disabled')
+    }
     const result = await AIRepo.createUserAIBot(params)
     if (params.accid) {
       UserAIBotManager.cacheUserAIBot({
@@ -105,6 +118,10 @@ export class UserAIBotManager {
   }
 
   static async getUserAIBotList(params?: V2NIMGetUserAIBotListParams): Promise<V2NIMGetUserAIBotListResult> {
+    if (!FeatureFlags.bot) {
+      const emptyResult: V2NIMGetUserAIBotListResult = { bots: [], hasMore: false }
+      return emptyResult
+    }
     const result = await AIRepo.getUserAIBotList(params)
     UserAIBotManager.cacheUserAIBotList(result?.bots)
     return result

@@ -5,7 +5,7 @@
  *
  */
 
-import { CommonConstants, NavigationBackBuilder, TranslationLanguageCode } from '@nimkit/common';
+import { CommonConstants, NavigationBackBuilder, RouteNames, TranslationLanguageCode } from '@nimkit/common';
 import { IMKitConfigCenter } from '@nimkit/chatkit';
 
 @Builder
@@ -113,7 +113,7 @@ export struct TranslationSettingPage {
             }
             .backgroundColor(Color.White)
             .onClick(() => {
-              this.pathStack.pushPath({ name: 'TranslationLanguagePage' })
+              this.pathStack.pushPath({ name: RouteNames.TRANSLATION_LANGUAGE_PAGE })
             })
 
             ListItem() {

@@ -16,7 +16,17 @@ type LogArg = string | Error | number | boolean | Object | undefined | null;
  */
 export class Logger {
 
+  /** debug 开关：由宿主按构建类型注入（默认关闭，release 不格式化 debug 日志） */
+  static debugEnabled: boolean = false
+
+  static setDebugEnabled(enabled: boolean): void {
+    Logger.debugEnabled = enabled
+  }
+
   static debug(tag: string, ...args: LogArg[]): void {
+    if (!Logger.debugEnabled) {
+      return
+    }
     hilog.debug(DOMAIN, tag, '%{public}s', Logger.format(args));
   }
 

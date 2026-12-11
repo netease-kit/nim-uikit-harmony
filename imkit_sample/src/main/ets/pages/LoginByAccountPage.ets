@@ -11,6 +11,7 @@ import { AppConfig } from '../constants/AppConfig'
 import { IMSDKConfigManager } from '../manager/IMSDKConfigManager'
 import { resolveLocalConversationEnabled } from '../manager/GlobalConfigStorage'
 import { StartupPerfDebugTimer } from '../uitrace/StartupPerfDebugTimer'
+import { stringToUint8Array } from '../utils/StringEncodeUtils';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { preferences } from '@kit.ArkData'
 
@@ -23,21 +24,13 @@ struct LoginByAccountPage {
   accountIdToken: string = ''
   isLogin: boolean = false
 
-  stringToUint8Array(str: string): Uint8Array {
-    let arr: number[] = [];
-    for (let i = 0; i < str.length; i++) {
-      arr.push(str.charCodeAt(i));
-    }
-    return new Uint8Array(arr);
-  }
-
   uint8ArrayToHex(array: Uint8Array): string {
     return Array.from(array).map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
   async md5(value: string): Promise<string> {
     let md5 = cryptoFramework.createMd("MD5");
-    await md5.update({ 'data': this.stringToUint8Array(value) })
+    await md5.update({ 'data': stringToUint8Array(value) })
     return this.uint8ArrayToHex((await md5.digest()).data)
   }
 

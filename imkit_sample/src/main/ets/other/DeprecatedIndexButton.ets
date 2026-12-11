@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 import { DeprecatedConfig } from "./DeprecatedConfig"
 
 /**
@@ -10,7 +11,7 @@ export struct DeprecatedIndexButton {
     Button($r('app.string.loginIMSDK'), { type: ButtonType.Normal, stateEffect: true })
       .alignSelf(ItemAlign.Center)
       .onClick(() => {
-        this.pathStack?.pushPath({ name: "DeprecatedLoginPage", param: 'SDK' })
+        this.pathStack?.pushPath({ name: RouteNames.DEPRECATED_LOGIN_PAGE, param: 'SDK' })
       })
       .borderRadius(10)
       .height(50)

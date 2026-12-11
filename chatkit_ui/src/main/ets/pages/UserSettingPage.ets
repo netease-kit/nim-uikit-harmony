@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   ChatKitClient,
   ContactRepo,
@@ -127,7 +127,7 @@ export struct UserSettingPage {
   // 【＋】按钮点击事件
   onAddButtonClick() {
     this.pathStack.pushPath({
-      name: 'PersonSelectPage',
+      name: RouteNames.PERSON_SELECT_PAGE,
       param: new PersonSelectParam(this.createDiscussion,
         [this.viewModel?.accountId],
         10,

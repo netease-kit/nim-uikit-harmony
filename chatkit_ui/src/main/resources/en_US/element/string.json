@@ -369,6 +369,18 @@
       "value": "chat speak too short"
     },
     {
+      "name": "chat_voice_record_failed",
+      "value": "voice record failed, please try again"
+    },
+    {
+      "name": "chat_message_send_failed",
+      "value": "message send failed, please try again"
+    },
+    {
+      "name": "chat_message_send_blocked",
+      "value": "message blocked, not sent"
+    },
+    {
       "name": "chat_read_receipt_title",
       "value": "Read Receipt"
     },
@@ -554,11 +566,11 @@
     },
     {
       "name": "chat_team_top_permission_all_tips",
-      "value": "Top sticky permission updated to all members"
+      "value": " updated top sticky permission for all members"
     },
     {
       "name": "chat_team_top_permission_manager_tips",
-      "value": "Top sticky permission updated to owner and managers"
+      "value": " updated top sticky permission for owner and managers"
     },
     {
       "name": "chat_message_empty_notification_text",

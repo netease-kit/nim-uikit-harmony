@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -232,7 +233,7 @@ struct TeamManagePage {
           .borderRadius(8)
           .onClick(() => {
             this.pathStack.pushPath({
-              name: 'TeamManagerListPage',
+              name: RouteNames.TEAM_MANAGER_LIST_PAGE,
               param: this.viewModel.teamInfo?.teamId,
               onPop: (popInfo: PopInfo) => {
                 let managerSize = popInfo.result as number | undefined

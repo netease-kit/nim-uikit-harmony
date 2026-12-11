@@ -6,7 +6,8 @@
  */
 
 import { ChatKitClient, StorageRepo, TeamRepo } from '@nimkit/chatkit';
-import { ChooseAvatarDialog, NavigationBackBuilder } from '@nimkit/common';
+import { ChooseAvatarDialog, NavigationBackBuilder, FileUtils
+} from '@nimkit/common';
 import { V2NIMError } from '@nimsdk/base';
 import fs from '@ohos.file.fs';
 
@@ -30,8 +31,7 @@ struct TeamAvatarPage {
       const filePathSplit = filePath.split('/')
       const dir = cacheDir + '/' + filePathSplit[filePathSplit.length - 1]
       // 将文件 拷贝到 临时目录
-      const file = fs.openSync(filePath, fs.OpenMode.READ_ONLY)
-      fs.copyFileSync(file.fd, dir)
+      await FileUtils.copyToCache(filePath, cacheDir)
 
       const fn: Function = () => {
         ChatKitClient.logger?.debug(`TeamAvatarPage uploadFile loginStatus logined`)

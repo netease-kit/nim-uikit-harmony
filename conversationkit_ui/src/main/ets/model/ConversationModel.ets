@@ -127,11 +127,23 @@ export class ConversationModel {
     }
   }
 
-  public async deleteConversation(conversationId: string): Promise<void> {
+  /**
+   * 删除会话。
+   *
+   * 本地会话模式与云端会话模式的区别：
+   * - 云端（CloudConversationStrategy）：删除是服务端操作，需要网络，失败必须让调用方知道；
+   * - 本地（LocalConversationStrategy）：删除只写本地库，不需要网络，离线也能成功。
+   *
+   * 两种模式成功后都会通过 onConversationDeleted 事件驱动列表移除，
+   * 因此这里只负责把成功/失败暴露给上层，不在这里动列表。
+   */
+  public async deleteConversation(conversationId: string): Promise<boolean> {
     try {
       await this.strategy.deleteConversation(conversationId)
+      return true
     } catch (e) {
       ChatKitClient.logger?.error(TAG, 'deleteConversation', conversationId, e)
+      return false
     }
   }
 

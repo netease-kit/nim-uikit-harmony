@@ -5,6 +5,7 @@
  *
  */
 
+import { Logger } from '@nimkit/common';
 import { ChatKitClient, NEAIUserCache, NEFriendUserCache } from '@nimkit/chatkit';
 import { NIMMessageInfo } from '../model/NIMMessageInfo';
 import { V2NIMMessage, V2NIMP2PMessageReadReceipt, V2NIMUser } from '@nimsdk/base';
@@ -56,6 +57,12 @@ export class ChatUserInfo extends ChatInfo {
 
   setMessageReadReceipt(readReceipt: V2NIMP2PMessageReadReceipt | undefined) {
     if (readReceipt == undefined || readReceipt.timestamp == undefined) {
+      return
+    }
+    // 单调水位：乱序/过期的回执不能把已读状态回退
+    const currentTimestamp = this.readReceipt?.timestamp
+    if (currentTimestamp !== undefined && readReceipt.timestamp < currentTimestamp) {
+      Logger.warn('ChatKitUI', 'ignore stale p2p read receipt |', readReceipt.timestamp, currentTimestamp)
       return
     }
     this.readReceipt = readReceipt

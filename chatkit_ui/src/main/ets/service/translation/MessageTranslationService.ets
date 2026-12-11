@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -6,6 +7,7 @@
  */
 
 import { ChatKitClient, ChatRepo, getMultiLineBody, getMultiLineTitle, IMKitConfigCenter } from '@nimkit/chatkit'
+import { Logger } from '@nimkit/common'
 import { NIMMessageInfo } from '../../model/NIMMessageInfo'
 import { getAitNodes } from '../../common/MessageHelper'
 import { V2NIMMessageType, V2NIMTextTranslationResult } from '@nimsdk/base'
@@ -247,6 +249,9 @@ export class MessageTranslationService {
   }
 
   async translate(message: NIMMessageInfo): Promise<void> {
+    if (!FeatureFlags.translate) {
+      return
+    }
     if (!this.isSupportedMessage(message) || !message.isReceiveMessage() || message.translationLoading) {
       return
     }
@@ -298,14 +303,19 @@ export class MessageTranslationService {
       }
 
       this.applySuccessResult(message, sourceLanguage, translatedText, translatedTitle, translatedBody)
-      await this.persistResult(message, {
-        translatedText,
-        translatedTitle,
-        translatedBody,
-        targetLanguage: targetLanguageCode,
-        sourceLanguage,
-        updatedTime: Date.now()
-      })
+      try {
+        await this.persistResult(message, {
+          translatedText,
+          translatedTitle,
+          translatedBody,
+          targetLanguage: targetLanguageCode,
+          sourceLanguage,
+          updatedTime: Date.now()
+        })
+      } catch (persistErr) {
+        // 持久化失败只影响下次进入，不应把已成功的译文标记成失败或清空
+        Logger.error('ChatKitUI', 'persist translation failed: ' + `${persistErr}`)
+      }
       this.notifyTranslationFinished(message)
     } catch (_error) {
       message.translationLoading = false

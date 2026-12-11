@@ -4,7 +4,7 @@
  *  found in the LICENSE file.
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, getMultiLineBody, getMultiLineTitle, IMKitConfigCenter, isMultiLineMessage } from '@nimkit/chatkit';
 import { ChatBaseViewModel } from '../viewmodel/ChatBaseViewModel';
 import { AvatarColorUntil, AvatarItem, CommonAvatar, CommonEmptyResult, CommonTextInput, NavigationBackBuilder, NECommonUtils, TailString } from '@nimkit/common';
@@ -61,8 +61,10 @@ export struct SearchFTSHistoryPage {
         await this.viewModel?.searchHistoryMessages(event.text, true)
         this.isEmpty = (this.viewModel?.historyList.length ?? 0) <= 0
       } catch (err) {
-        Logger.error('ChatKitUI', err)
-        this.isEmpty = true
+        // 查询失败不能降级成"暂无历史记录"
+        Logger.error('ChatKitUI', 'searchHistoryMessages failed: ' + `${err}`)
+        this.isEmpty = false
+        NECommonUtils.showToast($r('app.string.chat_network_error_tips'), Alignment.Center)
       } finally {
         this.isLoading = false
       }
@@ -524,7 +526,7 @@ export struct SearchFTSHistoryPage {
       mode: TeamMemberSelectorMode.FTS_SEARCH
     }
     this.pathStack.pushPath({
-      name: 'TeamMemberSelectorPage',
+      name: RouteNames.TEAM_MEMBER_SELECTOR_PAGE,
       param: params,
       onPop: (popInfo: PopInfo) => {
         let selectList = popInfo.result as string[]
@@ -534,7 +536,7 @@ export struct SearchFTSHistoryPage {
             senderId: selectList[0]
           }
           this.pathStack.pushPath({
-            name: 'TeamMemberMessagePage',
+            name: RouteNames.TEAM_MEMBER_MESSAGE_PAGE,
             param: selectMemberInfo
           })
         }
@@ -548,7 +550,7 @@ export struct SearchFTSHistoryPage {
       conversationId: this.conversationId,
     }
     this.pathStack.pushPath({
-      name: 'ChatSearchImageMessagePage',
+      name: RouteNames.CHAT_SEARCH_IMAGE_MESSAGE_PAGE,
       param: imageParams
     })
   }
@@ -559,7 +561,7 @@ export struct SearchFTSHistoryPage {
       conversationId: this.conversationId,
     }
     this.pathStack.pushPath({
-      name: 'ChatSearchVideoMessagePage',
+      name: RouteNames.CHAT_SEARCH_VIDEO_MESSAGE_PAGE,
       param: videoParams
     })
   }
@@ -570,7 +572,7 @@ export struct SearchFTSHistoryPage {
       conversationId: this.conversationId,
     }
     this.pathStack.pushPath({
-      name: 'ChatSearchDateMessagePage',
+      name: RouteNames.CHAT_SEARCH_DATE_MESSAGE_PAGE,
       param: dateParams
     })
   }
@@ -581,7 +583,7 @@ export struct SearchFTSHistoryPage {
       conversationId: this.conversationId,
     }
     this.pathStack.pushPath({
-      name: 'ChatSearchFileMessagePage',
+      name: RouteNames.CHAT_SEARCH_FILE_MESSAGE_PAGE,
       param: fileParams
     })
   }

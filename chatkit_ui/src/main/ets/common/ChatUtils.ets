@@ -81,12 +81,16 @@ export function setupMoreOperationData(isP2P: boolean, isBot: boolean = false) {
   videoOperationData.imageSource = "app.media.ic_public_chat_photo";
   operationMoreDataList.push(videoOperationData);
 
-  // 位置功能
-  const locationOperationData = new NEChatMoreOperationData();
-  locationOperationData.operationTitle = $r("app.string.chat_send_location");
-  locationOperationData.type = NEChatMoreOperationType.Location;
-  locationOperationData.imageSource = "app.media.ic_chat_more_location";
-  operationMoreDataList.push(locationOperationData);
+  // 位置功能入口暂时关闭：保留原构造逻辑，需要开启时把这个开关改成 true 即可
+  let enableLocationEntry: boolean = false
+  if (enableLocationEntry) {
+    // 位置功能
+    const locationOperationData = new NEChatMoreOperationData();
+    locationOperationData.operationTitle = $r("app.string.chat_send_location");
+    locationOperationData.type = NEChatMoreOperationType.Location;
+    locationOperationData.imageSource = "app.media.ic_chat_more_location";
+    operationMoreDataList.push(locationOperationData);
+  }
 
   // 文件功能
   const fileOperationData = new NEChatMoreOperationData();

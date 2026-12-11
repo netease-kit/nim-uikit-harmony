@@ -11,8 +11,7 @@ export class ConversationSelectedParam {
   selectedList?: ConversationSelectModel[] = [];
   onRemoveButtonClick?: (item: ConversationSelectModel) => void = undefined // 移除按钮点击事件
 
-  constructor(selectedList?: ConversationSelectModel[],
-    onRemoveButtonClick?: (item: ConversationSelectModel) => void
+  constructor(selectedList?: ConversationSelectModel[], onRemoveButtonClick?: (item: ConversationSelectModel) => void
   ) {
     this.selectedList = selectedList
     this.onRemoveButtonClick = onRemoveButtonClick

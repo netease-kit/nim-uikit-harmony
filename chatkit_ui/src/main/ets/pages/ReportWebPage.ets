@@ -1,3 +1,4 @@
+import { ReportWebParams } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -7,9 +8,8 @@
 
 import { webview } from '@kit.ArkWeb';
 
-@Entry
 @ComponentV2
-struct ReportWebPage {
+export struct ReportWebPage {
   webController: webview.WebviewController = new webview.WebviewController();
   @Local isLoading: boolean = true
   @Local webParams: ReportWebParams | null = null
@@ -49,10 +49,6 @@ struct ReportWebPage {
   }
 }
 
-export class ReportWebParams {
-  src?: string
-  title?: string
-}
 
 @Builder
 export function ReportWebPageBuilder() {

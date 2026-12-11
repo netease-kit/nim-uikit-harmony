@@ -9,6 +9,7 @@ import { Logger } from '@nimkit/common';
 import {
   AIRepo,
   ChatKitClient,
+  ChatRepo,
   CONVERSATION_GROUP_DEFAULT_AIT_KEY,
   CONVERSATION_GROUP_DEFAULT_ALL_KEY,
   CONVERSATION_GROUP_DEFAULT_UNREAD_KEY,
@@ -30,6 +31,7 @@ import {
   V2NIMConversationType,
   V2NIMFriendDeletionType,
   V2NIMLocalConversationFilter,
+  V2NIMQueryDirection,
   V2NIMTeam,
   V2NIMTeamType,
   V2NIMUser
@@ -69,6 +71,17 @@ class ConversationApplyResult {
   }
 }
 
+interface DefaultGroupPageState {
+  groupKey: string
+  generation: number
+  finished: boolean
+}
+
+interface DefaultGroupRefillContext {
+  groupKey: string
+  generation: number
+}
+
 @ObservedV2
 export class ConversationViewModel {
   @Trace isFinishedSyncLoad: boolean = false
@@ -86,7 +99,7 @@ export class ConversationViewModel {
   public data: ConversationData<ConversationItem> = new ConversationData<ConversationItem>()
   public isFinished: boolean = false
   private offset: number = 0
-  private defaultFinished: boolean = false
+  private defaultGroupPageStates: Map<string, DefaultGroupPageState> = new Map()
   private customGroupOffset: number = 0
   private customGroupFinished: boolean = false
   private customGroupId: string = ''
@@ -96,12 +109,18 @@ export class ConversationViewModel {
   // 首页首屏加载的会话条数（原为 12，按产品要求提升到 24）
   private readonly INITIAL_DISPLAY_COUNT: number = 24
   private readonly LOAD_MORE_LIMIT: number = Constant.PAGE_SIZE
+  // 单页最多补拉多少个缺少 lastMessage 的会话，避免首屏被历史消息查询拖慢
+  private readonly MISSING_LAST_MESSAGE_REPAIR_LIMIT: number = 5
+
   // 未读/@我 分组"假空"补拉的页数上限，避免异常情况反复拉取
   private readonly REFILL_MAX_PAGES: number = 10
   // 是否为「分组过滤结果为空但角标 > 0」补拉中（页面据此显示 loading 而不是空态）
   @Trace isRefillingGroup: boolean = false
   // 本次分组切换已经补拉过，避免重复触发
   private refilledGroupKey: string = ''
+  // 默认分组补拉代次。切换分组后，旧补拉只能继续推进共享分页，不能再更新当前分组状态。
+  private refillGeneration: number = 0
+  private refillPromise: Promise<void> | undefined = undefined
   private readonly DEFERRED_BATCH_SIZE: number = 20
   private readonly PENDING_EVENT_FLUSH_DELAY_MS: number = 200
   private readonly DEFERRED_BATCH_DELAY_MS: number = 100
@@ -112,11 +131,15 @@ export class ConversationViewModel {
   private isLoadingInitialConversation: boolean = false
   private initialConversationLoadPromise: Promise<void> | undefined = undefined
   private isLoadingMoreConversation: boolean = false
+  private loadMoreConversationPromise: Promise<void> | undefined = undefined
   private hasReportedFirstReady: boolean = false
   private hasReportedFirstVisible: boolean = false
   private pendingFlushTimer: number = -1
   private nonCriticalStartupTimer: number = -1
   private pendingUpsertConversations: Map<string, ConversationItem> = new Map()
+  // 待补 lastMessage 的会话 id 队列：入口只登记，队列按顺序消费，避免重复查询
+  private pendingRepairConversationIds: Set<string> = new Set()
+  private isRepairingMissingLastMessage: boolean = false
   private pendingDeletedConversationIds: Set<string> = new Set()
   private deferredLoadQueue: ConversationItem[] = []
   private allConversationList: ConversationItem[] = []
@@ -197,7 +220,13 @@ export class ConversationViewModel {
   }
 
   public async deleteConversation(conversationId: string) {
-    await this.model.deleteConversation(conversationId)
+    // 云端模式删除是需要网络的服务端操作，本地模式只删本地库（离线也能成功）；
+    // 两种模式成功后都由 onConversationDeleted 事件移除列表项，失败时这里绝不能先清空
+    const deleted = await this.model.deleteConversation(conversationId)
+    if (!deleted) {
+      Logger.error('ConversationKit', 'deleteConversation failed, keep local item |', conversationId)
+      return
+    }
     this.removeFromAllConversationList([conversationId])
     const index = this.data.conversationList?.findIndex((m) => m.conversationId == conversationId)
     if (index > -1) {
@@ -236,7 +265,49 @@ export class ConversationViewModel {
     )
   }
 
+  private getDefaultGroupPageState(groupKey: string): DefaultGroupPageState {
+    const existing = this.defaultGroupPageStates.get(groupKey)
+    if (existing !== undefined) {
+      return existing
+    }
+    const state: DefaultGroupPageState = {
+      groupKey,
+      generation: this.refillGeneration,
+      finished: false
+    }
+    this.defaultGroupPageStates.set(groupKey, state)
+    return state
+  }
+
+  private beginDefaultGroupGeneration(groupKey: string, generation: number): void {
+    const previous = this.defaultGroupPageStates.get(groupKey)
+    this.defaultGroupPageStates.set(groupKey, {
+      groupKey,
+      generation,
+      finished: previous?.finished ?? false
+    })
+  }
+
+  private getDefaultGroupFinished(groupKey: string): boolean {
+    return this.getDefaultGroupPageState(groupKey).finished
+  }
+
+  private commitDefaultGroupPageState(groupKey: string, generation: number, finished: boolean): boolean {
+    const state = this.defaultGroupPageStates.get(groupKey)
+    // 旧请求切换到别的分组后只能提交自己的分组状态；如果用户已经重新进入同一分组，
+    // 则接收该分组在途请求的终态，避免共享 offset 已推进后重复请求同一页。
+    const sameSelectedDefaultGroup = this.selectedConversationGroupKey === groupKey &&
+      !this.isCustomGroupSelected()
+    if (state === undefined || (state.generation !== generation && !sameSelectedDefaultGroup)) {
+      return false
+    }
+    state.finished = finished
+    return true
+  }
+
   public async selectConversationGroup(group: ConversationGroupInfo): Promise<void> {
+    const refillGeneration = ++this.refillGeneration
+    this.isRefillingGroup = false
     if (group.kind === ConversationGroupKind.CUSTOM) {
       await this.selectCustomConversationGroup(group.groupId)
       return
@@ -246,19 +317,21 @@ export class ConversationViewModel {
     // 切换分组后不再保留上一个分组里正在查看的会话
     this.pinnedConversationId = ''
     this.selectedConversationGroupKey = group.groupKey
-    this.isFinished = this.defaultFinished
+    this.beginDefaultGroupGeneration(group.groupKey, refillGeneration)
+    this.isFinished = this.getDefaultGroupFinished(group.groupKey)
     this.refilledGroupKey = ''
     this.reloadDefaultGroupDisplay()
-    await this.refillGroupIfEmpty(group.groupKey)
+    await this.refillGroupIfEmpty(group.groupKey, refillGeneration)
   }
 
   /**
-   * 未读 / @我 分组按「本地已加载会话」过滤，而 tab 角标来自服务端聚合计数。
+   * 未读分组按「本地已加载会话」过滤，未读角标来自服务端聚合计数。
+   * @我 角标与列表共用本地过滤来源，通常不会触发此补拉。
    * 首屏会话都没未读时，过滤结果为空但角标仍 > 0，此前会直接显示空态且不会再加载（死锁）。
    * 这里区分「真空」和「假空」：角标为 0 才交给页面显示空态；角标 > 0 就继续分页，
    * 拉到未读会话或分页到底为止，期间页面显示 loading。
    */
-  private async refillGroupIfEmpty(groupKey: string): Promise<void> {
+  private async refillGroupIfEmpty(groupKey: string, generation: number): Promise<void> {
     if (groupKey !== CONVERSATION_GROUP_DEFAULT_UNREAD_KEY && groupKey !== CONVERSATION_GROUP_DEFAULT_AIT_KEY) {
       return
     }
@@ -271,30 +344,68 @@ export class ConversationViewModel {
       // 真空：确实没有未读，页面显示空态
       return
     }
-    if (this.isRefillingGroup || this.refilledGroupKey === groupKey) {
+    if (generation !== this.refillGeneration || this.selectedConversationGroupKey !== groupKey) {
       return
     }
-    this.refilledGroupKey = groupKey
+
     this.isRefillingGroup = true
-    this.logPerf('conversation.group.refill.start', `group=${groupKey} badge=${badge}`)
     try {
-      let loadedPages = 0
-      // 逐页补拉：直到过滤出未读会话、分页到底、或达到上限（防止异常情况死循环）
-      while (this.data.totalCount() <= 0 && !this.isFinished && loadedPages < this.REFILL_MAX_PAGES) {
-        const offsetBefore = this.offset
-        await this.loadMoreConversation(true)
-        this.reloadDefaultGroupDisplay()
-        loadedPages++
-        if (this.offset === offsetBefore) {
-          break
+      // 共享 offset 只能串行推进；等待旧代次释放后，为当前选择重新分配页数预算。
+      if (this.refillPromise) {
+        try {
+          await this.refillPromise
+        } catch (_error) {
+          this.logPerf('conversation.group.refill.previous_failed')
         }
       }
-      this.logPerf('conversation.group.refill.end',
-        `group=${groupKey} pages=${loadedPages} count=${this.data.totalCount()} finished=${this.isFinished}`)
+      if (generation !== this.refillGeneration || this.selectedConversationGroupKey !== groupKey) {
+        return
+      }
+      if (this.data.totalCount() > 0 || this.isFinished || this.refilledGroupKey === groupKey) {
+        return
+      }
+      this.refilledGroupKey = groupKey
+      this.logPerf('conversation.group.refill.start', `group=${groupKey} badge=${badge}`)
+      const refillPromise = this.executeRefillGroup(groupKey, generation)
+      this.refillPromise = refillPromise
+      try {
+        await refillPromise
+      } finally {
+        if (this.refillPromise === refillPromise) {
+          this.refillPromise = undefined
+        }
+      }
     } finally {
-      this.isRefillingGroup = false
-      this.reloadDefaultGroupDisplay()
+      if (generation === this.refillGeneration && this.selectedConversationGroupKey === groupKey) {
+        this.isRefillingGroup = false
+        this.reloadDefaultGroupDisplay()
+      }
     }
+  }
+
+  private async executeRefillGroup(groupKey: string, generation: number): Promise<void> {
+    if (this.initialConversationLoadPromise) {
+      await this.initialConversationLoadPromise
+    }
+    let loadedPages = 0
+    // 逐页补拉：直到过滤出未读会话、分页到底、或达到上限（防止异常情况死循环）
+    while (this.data.totalCount() <= 0 && !this.isFinished && loadedPages < this.REFILL_MAX_PAGES) {
+      if (generation !== this.refillGeneration || this.selectedConversationGroupKey !== groupKey) {
+        return
+      }
+      const offsetBefore = this.offset
+      await this.loadMoreConversationInternal(true, { groupKey, generation })
+      if (generation !== this.refillGeneration || this.selectedConversationGroupKey !== groupKey) {
+        return
+      }
+      this.reloadDefaultGroupDisplay()
+      loadedPages++
+      if (this.offset === offsetBefore) {
+        break
+      }
+    }
+    this.logPerf('conversation.group.refill.end',
+      `group=${groupKey} pages=${loadedPages} count=${this.data.totalCount()} finished=${this.isFinished}`)
   }
 
   public async reloadSelectedCustomGroupIfNeeded(groupId: string): Promise<void> {
@@ -306,6 +417,8 @@ export class ConversationViewModel {
 
   public onDestroy(): void {
     this.logPerf('conversation.vm.destroy')
+    this.refillGeneration++
+    this.isRefillingGroup = false
     if (this.hasAddedAitSessionListener) {
       getContext().eventHub.off(AitSessionChangeEvent, this.onAitSessionChange)
       this.hasAddedAitSessionListener = false
@@ -340,6 +453,7 @@ export class ConversationViewModel {
     this.aitSessionLoadSeq++
     this.p2pUserInfoLoadGeneration++
     this.p2pAvatarNameMap = new Map()
+    this.defaultGroupPageStates.clear()
     this.selectedConversationGroupKey = CONVERSATION_GROUP_DEFAULT_ALL_KEY
   }
 
@@ -349,10 +463,34 @@ export class ConversationViewModel {
    * 这时必须允许继续分页拉取，否则分组会永远空着且不会自愈。
    */
   public async loadMoreConversation(ignoreEmptyGuard: boolean = false) {
+    await this.loadMoreConversationInternal(ignoreEmptyGuard)
+  }
+
+  private async loadMoreConversationInternal(ignoreEmptyGuard: boolean,
+    context?: DefaultGroupRefillContext): Promise<void> {
     if (this.isCustomGroupSelected()) {
       await this.loadMoreCustomConversationGroup()
       return
     }
+    if (this.loadMoreConversationPromise) {
+      if (ignoreEmptyGuard) {
+        await this.loadMoreConversationPromise
+      }
+      return
+    }
+    const loadPromise = this.loadMoreDefaultConversation(ignoreEmptyGuard, context)
+    this.loadMoreConversationPromise = loadPromise
+    try {
+      await loadPromise
+    } finally {
+      if (this.loadMoreConversationPromise === loadPromise) {
+        this.loadMoreConversationPromise = undefined
+      }
+    }
+  }
+
+  private async loadMoreDefaultConversation(ignoreEmptyGuard: boolean,
+    context?: DefaultGroupRefillContext): Promise<void> {
     if (!this.isFinishedSyncLoad) {
       this.logPerf('conversation.load_more.skip_sync')
       return
@@ -370,6 +508,8 @@ export class ConversationViewModel {
       return
     }
 
+    const requestGroupKey = context?.groupKey ?? this.selectedConversationGroupKey
+    const requestGeneration = context?.generation ?? this.getDefaultGroupPageState(requestGroupKey).generation
     this.isLoadingMoreConversation = true
     this.logPerf('conversation.load_more.start', `offset=${this.offset} limit=${this.LOAD_MORE_LIMIT}`)
     try {
@@ -378,12 +518,16 @@ export class ConversationViewModel {
         `result=${result == null ? 'null' : result.conversationList.length.toString()} finished=${result?.finished ?? false}`)
       if (result) {
         this.offset = result.offset
-        this.defaultFinished = result.finished
-        this.isFinished = result.finished
+        const committed = this.commitDefaultGroupPageState(requestGroupKey, requestGeneration, result.finished)
+        if (committed && this.selectedConversationGroupKey === requestGroupKey &&
+          !this.isCustomGroupSelected()) {
+          this.isFinished = result.finished
+        }
       }
       if (result && result.conversationList.length > 0) {
         let newConversation = this.snapshotConversations(result.conversationList)
         this.upsertConversationBatch(newConversation)
+        this.requestMissingLastMessageRepairBatch(newConversation)
       }
     } finally {
       this.isLoadingMoreConversation = false
@@ -498,6 +642,7 @@ export class ConversationViewModel {
     this.model.onConversationCreatedHandler = (conversation: ConversationItem) => {
       this.logPerf('conversation.event.created',
         `conversationId=${conversation.conversationId} type=${conversation.type}`)
+      this.requestMissingLastMessageRepair(conversation)
       if (conversation.type === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_TEAM) {
         this.addTeamConversation(conversation)
         return
@@ -514,6 +659,7 @@ export class ConversationViewModel {
     }
     this.model.onConversationChangedHandler = (updateList: ConversationItem[]) => {
       this.logPerf('conversation.event.changed', `count=${updateList.length}`)
+      this.requestMissingLastMessageRepairBatch(updateList)
       if (this.shouldApplyFirstVisibleImmediately() && updateList.length > 0) {
         this.showFirstVisibleConversationChanges(updateList)
         return
@@ -587,8 +733,15 @@ export class ConversationViewModel {
         ConversationGroupEventRepo.onLocalUnreadCountChangedByFilter(this.onLocalNonMutedUnreadCountChangedByFilter)
     }
     if (this.mode === ConversationMode.CLOUD) {
-      this.hasSubscribedNonMutedUnreadCount =
-        ConversationRepo.safeSubscribeUnreadCountByFilter(this.nonMutedUnreadCountFilter)
+      // 订阅是异步接口：只有成功才记「已订阅」，失败保留重试入口
+      ConversationRepo.safeSubscribeUnreadCountByFilter(this.nonMutedUnreadCountFilter).then((subscribed: boolean) => {
+        this.hasSubscribedNonMutedUnreadCount = subscribed
+        if (!subscribed) {
+          Logger.warn('ConversationKit', 'subscribe non-muted unread count failed, will retry')
+        }
+      }).catch((e: Error) => {
+        Logger.error('ConversationKit', `subscribe non-muted unread count error: ${e.message}`)
+      })
     } else {
       try {
         LocalConversationRepo.subscribeUnreadCountByFilter(this.localNonMutedUnreadCountFilter)
@@ -662,6 +815,8 @@ export class ConversationViewModel {
   private async loadConversationOnce() {
     this.logPerf('conversation.load.start', `offset=${this.offset} limit=${this.INITIAL_DISPLAY_COUNT}`)
     let firstReadyCount = 0
+    const requestGroupKey = this.selectedConversationGroupKey
+    const requestGeneration = this.getDefaultGroupPageState(requestGroupKey).generation
     try {
       const result = await this.model.getConversationList(this.offset, this.INITIAL_DISPLAY_COUNT)
       firstReadyCount = result?.conversationList.length ?? 0
@@ -673,14 +828,16 @@ export class ConversationViewModel {
 
       if (result != null && result.conversationList.length > 0) {
         this.offset = result.offset
-        this.defaultFinished = result.finished
-        if (!this.isCustomGroupSelected()) {
+        const committed = this.commitDefaultGroupPageState(requestGroupKey, requestGeneration, result.finished)
+        if (committed && this.selectedConversationGroupKey === requestGroupKey &&
+          !this.isCustomGroupSelected()) {
           this.isFinished = result.finished
         }
         const allConversations = this.snapshotConversations(result.conversationList)
         allConversations.sort((a, b) => this.sortConversation(a, b))
 
         this.showInitialConversations(allConversations)
+        this.requestMissingLastMessageRepairBatch(allConversations)
       } else {
         this.logPerf('conversation.load.empty_or_null')
       }
@@ -688,6 +845,97 @@ export class ConversationViewModel {
       this.reportConversationFirstReady(firstReadyCount)
       this.isLoadingInitialConversation = false
       this.logPerf('conversation.load.end')
+    }
+  }
+
+  /**
+   * 本地会话可能带着空 lastMessage：消息还没同步下来，而删除通知先到会把会话建出来。
+   * 补查一条最新消息后，SDK 收到历史消息查询会回写会话的 lastMessage 与时间，再按 id 回填列表。
+   *
+   * 调度方式：各入口只把空会话登记进队列，由队列按顺序消费；已在队列里的会话不会重复登记，
+   * 正在消费时新登记的目标会在本轮循环中被继续处理，不需要定时器。
+   */
+  private requestMissingLastMessageRepair(conversation: ConversationItem): void {
+    if (conversation.lastMessage) {
+      this.pendingRepairConversationIds.delete(conversation.conversationId)
+      return
+    }
+    if (this.pendingRepairConversationIds.has(conversation.conversationId)) {
+      return
+    }
+    this.pendingRepairConversationIds.add(conversation.conversationId)
+    this.drainMissingLastMessageRepair().catch((err: Error) => {
+      Logger.error('ConversationKit', 'repair missing last message failed |', `${err}`)
+    })
+  }
+
+  private requestMissingLastMessageRepairBatch(conversations: ConversationItem[]): void {
+    conversations.forEach((item: ConversationItem) => {
+      if (!item.lastMessage && !this.pendingRepairConversationIds.has(item.conversationId)) {
+        this.pendingRepairConversationIds.add(item.conversationId)
+      } else if (item.lastMessage) {
+        this.pendingRepairConversationIds.delete(item.conversationId)
+      }
+    })
+    this.drainMissingLastMessageRepair().catch((err: Error) => {
+      Logger.error('ConversationKit', 'repair missing last message failed |', `${err}`)
+    })
+  }
+
+  private async drainMissingLastMessageRepair(): Promise<void> {
+    if (this.isRepairingMissingLastMessage || this.pendingRepairConversationIds.size === 0) {
+      return
+    }
+    this.isRepairingMissingLastMessage = true
+    try {
+      while (this.pendingRepairConversationIds.size > 0) {
+        const batch: string[] = []
+        this.pendingRepairConversationIds.forEach((conversationId: string) => {
+          if (batch.length < this.MISSING_LAST_MESSAGE_REPAIR_LIMIT) {
+            batch.push(conversationId)
+          }
+        })
+        batch.forEach((conversationId: string) => this.pendingRepairConversationIds.delete(conversationId))
+        Logger.info('ConversationKit', 'repair missing last message |', `batch=${batch.length}`,
+          'pending:', this.pendingRepairConversationIds.size, batch.join(','))
+        const repairedConversations: ConversationItem[] = []
+        for (const conversationId of batch) {
+          const repairedConversation = await this.repairOneMissingLastMessage(conversationId)
+          if (repairedConversation !== undefined) {
+            repairedConversations.push(repairedConversation)
+          }
+        }
+        if (repairedConversations.length > 0) {
+          this.upsertConversationBatch(repairedConversations)
+        }
+      }
+    } finally {
+      this.isRepairingMissingLastMessage = false
+    }
+  }
+
+  private async repairOneMissingLastMessage(conversationId: string): Promise<ConversationItem | undefined> {
+    try {
+      const messages = await ChatRepo.getMessageList({
+        conversationId: conversationId,
+        limit: 1,
+        direction: V2NIMQueryDirection.V2NIM_QUERY_DIRECTION_DESC
+      })
+      if (messages.length === 0) {
+        Logger.info('ConversationKit', 'repair missing last message | no message:', conversationId)
+        return undefined
+      }
+      // 拉取经 SDK 的 onMessagesFetched 回写会话的 lastMessage 与时间，这里只重新读取结果
+      const conversation = await this.model.getConversation(conversationId)
+      if (conversation !== undefined && conversation.lastMessage) {
+        Logger.info('ConversationKit', 'repair missing last message | repaired:', conversationId)
+        return conversation
+      }
+      Logger.info('ConversationKit', 'repair missing last message | still empty after fetch', conversationId)
+      return undefined
+    } catch (err) {
+      Logger.error('ConversationKit', 'repair missing last message failed |', conversationId, err)
+      return undefined
     }
   }
 
@@ -710,6 +958,9 @@ export class ConversationViewModel {
     }
     this.logPerf('conversation.reload_after_sync.start')
     this.offset = 0
+    if (!this.isCustomGroupSelected()) {
+      this.beginDefaultGroupGeneration(this.selectedConversationGroupKey, this.refillGeneration)
+    }
     this.isFinished = false
     await this.loadConversation()
     this.logPerf('conversation.reload_after_sync.end')
@@ -742,8 +993,12 @@ export class ConversationViewModel {
       return
     }
     this.offset = result.offset
-    this.defaultFinished = result.finished
-    this.isFinished = result.finished
+    const requestGroupKey = this.selectedConversationGroupKey
+    const requestGeneration = this.getDefaultGroupPageState(requestGroupKey).generation
+    const committed = this.commitDefaultGroupPageState(requestGroupKey, requestGeneration, result.finished)
+    if (committed) {
+      this.isFinished = result.finished
+    }
     const reloadedConversations = this.snapshotConversations(result.conversationList)
     reloadedConversations.sort((a, b) => this.sortConversation(a, b))
     this.pendingUpsertConversations.clear()
@@ -1274,14 +1529,18 @@ export class ConversationViewModel {
 
   private findConversationInsertIndex(conversation: ConversationItem, source?: ConversationItem[]): number {
     const targetList = source ?? this.data.conversationList
-    let insertIndex = targetList.length
-    for (let i = 0; i < targetList.length; i++) {
-      if (conversation.sortOrder > targetList[i].sortOrder) {
-        insertIndex = i
-        break
+    // 列表按 sortOrder 降序，二分找首个更小值位置
+    let low = 0
+    let high = targetList.length
+    while (low < high) {
+      const mid = (low + high) >> 1
+      if (targetList[mid].sortOrder < conversation.sortOrder) {
+        high = mid
+      } else {
+        low = mid + 1
       }
     }
-    return insertIndex
+    return low
   }
 
   private loadAitSessions() {
@@ -1434,6 +1693,8 @@ export class ConversationViewModel {
       }
       let result = await this.model.getConversationListByOption(this.customGroupOffset, this.LOAD_MORE_LIMIT, option)
       while (result !== undefined && requestSeq === this.customGroupLoadSeq) {
+        // offset 未推进说明当前分组已没有更多数据，直接退出，避免 while 死循环
+        const offsetBefore = this.customGroupOffset
         this.customGroupOffset = result.offset
         this.customGroupFinished = result.finished
         this.isFinished = result.finished
@@ -1441,6 +1702,12 @@ export class ConversationViewModel {
           this.upsertConversationBatch(result.conversationList, false)
         }
         if (result.finished || this.data.totalCount() > 0) {
+          break
+        }
+        if (this.customGroupOffset === offsetBefore) {
+          Logger.warn('ConversationKit', 'custom group offset not advanced, stop loading |', this.customGroupId)
+          this.customGroupFinished = true
+          this.isFinished = true
           break
         }
         result = await this.model.getConversationListByOption(this.customGroupOffset, this.LOAD_MORE_LIMIT, option)

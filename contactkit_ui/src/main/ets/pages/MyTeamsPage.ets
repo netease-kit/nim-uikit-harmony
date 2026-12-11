@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ConversationIdUtilRepo } from '@nimkit/chatkit';
 import {
   AvatarColorUntil,
@@ -22,7 +22,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 import { MyTeamsViewModel } from '../viewmodel/MyTeamsViewModel';
 
 @ComponentV2
@@ -78,7 +78,7 @@ export struct MyTeamsPage {
                   ConversationOpenSource.CONTACT
                 )
                 if (!conversationOpenRegistry.open(intent)) {
-                  this.pathStack.pushPath({ name: 'ChatTeamPage', param: conversationId })
+                  this.pathStack.pushPath({ name: RouteNames.CHAT_TEAM_PAGE, param: conversationId })
                 }
               })
             })

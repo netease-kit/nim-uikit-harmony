@@ -7,6 +7,8 @@
 
 import common from '@ohos.app.ability.common'
 import { preferences } from '@kit.ArkData'
+import { BusinessError } from '@kit.BasicServicesKit'
+import { Logger } from '@nimkit/common'
 
 export const CONVERSATION_GROUP_DEFAULT_ALL_KEY: string = 'default_all'
 export const CONVERSATION_GROUP_DEFAULT_AIT_KEY: string = 'default_ait'
@@ -31,7 +33,26 @@ export interface ConversationGroupDisplayConfig {
 export interface ConversationGroupDisplayConfigStorage {
   getString(key: string): string | undefined
   putString(key: string, value: string): void
-  flush(): void
+  flush(): Promise<void>
+}
+
+enum ConversationGroupConfigReadStatus {
+  // 键不存在：可以按默认值初始化并写回
+  MISSING = 'missing',
+  // 读到但解析/校验失败：保持现状，禁止回写覆盖
+  CORRUPT = 'corrupt',
+  // 正常读到
+  OK = 'ok'
+}
+
+class ConversationGroupConfigReadResult {
+  status: ConversationGroupConfigReadStatus = ConversationGroupConfigReadStatus.MISSING
+  config?: ConversationGroupDisplayConfig = undefined
+
+  constructor(status: ConversationGroupConfigReadStatus, config?: ConversationGroupDisplayConfig) {
+    this.status = status
+    this.config = config
+  }
 }
 
 class ConversationGroupDisplayNormalizeResult {
@@ -63,8 +84,8 @@ export class PreferencesConversationGroupDisplayConfigStorage implements Convers
     this.preferences.putSync(key, value)
   }
 
-  flush(): void {
-    this.preferences.flush()
+  flush(): Promise<void> {
+    return this.preferences.flush()
   }
 }
 
@@ -81,10 +102,12 @@ export class ConversationGroupDisplayConfigStore {
 
   load(accountId: string, cloudGroupIds: string[]): ConversationGroupDisplayConfig {
     this.cloudGroupIdsByAccount.set(accountId, this.uniqueCustomGroupKeys(cloudGroupIds, cloudGroupIds))
-    const config = this.readConfig(accountId)
-    const normalized = this.normalizeConfig(accountId, config)
+    const read = this.readConfigResult(accountId)
+    const normalized = this.normalizeConfig(accountId, read.config)
     this.configs.set(accountId, normalized.config)
-    if (config === undefined || normalized.changed) {
+    // CORRUPT 时 normalizeConfig 仍会产出默认值（changed=true），必须显式排除写回
+    if (read.status === ConversationGroupConfigReadStatus.MISSING ||
+      (read.status === ConversationGroupConfigReadStatus.OK && normalized.changed)) {
       this.save(accountId)
     }
     return this.cloneConfig(normalized.config)
@@ -101,12 +124,16 @@ export class ConversationGroupDisplayConfigStore {
   normalize(accountId: string, cloudGroupIds: string[]): ConversationGroupDisplayConfig {
     this.cloudGroupIdsByAccount.set(accountId, this.uniqueCustomGroupKeys(cloudGroupIds, cloudGroupIds))
     let config = this.configs.get(accountId)
+    let readStatus = ConversationGroupConfigReadStatus.OK
     if (config === undefined) {
-      config = this.readConfig(accountId)
+      const read = this.readConfigResult(accountId)
+      config = read.config
+      readStatus = read.status
     }
     const normalized = this.normalizeConfig(accountId, config)
     this.configs.set(accountId, normalized.config)
-    if (config === undefined || normalized.changed) {
+    if (readStatus === ConversationGroupConfigReadStatus.MISSING ||
+      (readStatus === ConversationGroupConfigReadStatus.OK && normalized.changed)) {
       this.save(accountId)
     }
     return this.cloneConfig(normalized.config)
@@ -185,26 +212,32 @@ export class ConversationGroupDisplayConfigStore {
     return config
   }
 
-  private readConfig(accountId: string): ConversationGroupDisplayConfig | undefined {
+  /**
+   * 读取本地配置并区分「没有配置」与「配置损坏」：
+   * 前者可以按默认值初始化并写回，后者必须保持现状、禁止写回覆盖。
+   */
+  private readConfigResult(accountId: string): ConversationGroupConfigReadResult {
     const raw = this.storage.getString(this.storageKey(accountId))
     if (!raw) {
-      return undefined
+      return new ConversationGroupConfigReadResult(ConversationGroupConfigReadStatus.MISSING)
     }
     try {
       const value = JSON.parse(raw) as ConversationGroupDisplayConfig
       if (value.accountId !== accountId || !Array.isArray(value.visibleGroupKeys) ||
         !Array.isArray(value.hiddenGroupKeys)) {
-        return undefined
+        Logger.error('ChatKit', 'conversation group config invalid |', accountId)
+        return new ConversationGroupConfigReadResult(ConversationGroupConfigReadStatus.CORRUPT)
       }
-      return {
+      return new ConversationGroupConfigReadResult(ConversationGroupConfigReadStatus.OK, {
         version: CONVERSATION_GROUP_DISPLAY_CONFIG_VERSION,
         accountId: accountId,
         visibleGroupKeys: value.visibleGroupKeys.slice(),
         hiddenGroupKeys: value.hiddenGroupKeys.slice(),
         updateTime: typeof value.updateTime === 'number' ? value.updateTime : this.now()
-      }
-    } catch (e) {
-      return undefined
+      })
+    } catch (err) {
+      Logger.error('ChatKit', 'conversation group config parse failed |', accountId, err)
+      return new ConversationGroupConfigReadResult(ConversationGroupConfigReadStatus.CORRUPT)
     }
   }
 
@@ -284,7 +317,10 @@ export class ConversationGroupDisplayConfigStore {
     }
     config.updateTime = this.now()
     this.storage.putString(this.storageKey(accountId), JSON.stringify(config))
-    this.storage.flush()
+    // 持久化结果必须检查：失败只记日志，不回退内存现状，也不静默成功
+    this.storage.flush().catch((err: BusinessError) => {
+      Logger.error('ChatKit', 'conversation group config flush failed |', accountId, err)
+    })
   }
 
   private storageKey(accountId: string): string {

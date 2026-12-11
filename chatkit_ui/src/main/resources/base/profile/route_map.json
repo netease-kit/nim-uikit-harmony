@@ -81,14 +81,6 @@
       }
     },
     {
-      "name": "ReportWebPage",
-      "pageSourceFile": "src/main/ets/pages/ReportWebPage.ets",
-      "buildFunction": "ReportWebPageBuilder",
-      "data": {
-        "description": "report web page"
-      }
-    },
-    {
       "name": "TeamMemberMessagePage",
       "pageSourceFile": "src/main/ets/pages/TeamMemberMessagePage.ets",
       "buildFunction": "TeamMemberMessagePageBuilder",
@@ -126,6 +118,14 @@
       "buildFunction": "ChatSearchDateMessagePageBuilder",
       "data": {
         "description": "this is chat search date message page"
+      }
+    },
+    {
+      "name": "ReportWebPage",
+      "pageSourceFile": "src/main/ets/pages/ReportWebPage.ets",
+      "buildFunction": "ReportWebPageBuilder",
+      "data": {
+        "description": "this is report web page"
       }
     }
   ]

@@ -131,9 +131,9 @@ export class TeamVerifyInfoBean {
    * SDK 服务端会对同一用户对同一群的同类型操作进行合并，客户端需要配合去重
    */
   isSameMessage(other: V2NIMTeamJoinActionInfo): boolean {
+    // 不能把 actionStatus 纳入去重键：终态推进会被当成新记录插入，旧 INIT 记录仍带可操作按钮
     return this.actionInfo.teamId === other.teamId &&
       this.actionInfo.operatorAccountId === other.operatorAccountId &&
-      this.actionInfo.actionType === other.actionType &&
-      this.actionStatus === other.actionStatus
+      this.actionInfo.actionType === other.actionType
   }
 }

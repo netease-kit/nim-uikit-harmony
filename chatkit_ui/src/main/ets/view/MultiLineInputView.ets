@@ -185,12 +185,12 @@ export struct MultiLineInputView {
         playMode: PlayMode.Alternate
       },
       autoCancel: true,
+      // 与单行输入的 @ 列表保持完全一致的弹窗形态：自定义窗口铺满整屏，底部面板由 ChatAitDialog 自己按 60% 布局；
+      // 派生窗口的默认样式（圆角、内边距、外层再套 60% 高度）会把成员列表压扁，换行面板不能再用非自定义样式
+      customStyle: true,
       alignment: DialogAlignment.BottomEnd,
-      backgroundColor: Color.White,
-      cornerRadius: 0,
-      height: '60%',
-      // 不能开启 customStyle：该模式下弹窗 width/height 不生效且区域铺满整屏，@ 列表会挡住左侧内容
-      width: this.selfWidth > 0 ? this.selfWidth : '100%'
+      backgroundColor: Color.Transparent,
+      cornerRadius: 0
     })
     this.chatAitDialogController.open()
   }
@@ -472,7 +472,10 @@ export struct MultiLineInputView {
    */
   sendMessage() {
     const title = this.multiLineTitle.trim()
-    const body = this.getMultiLineBodyText().trim()
+    const bodyText = this.getMultiLineBodyText()
+    // @ 节点文案自带结尾空格：这里再 trim 会让 serverExtension 里的 @ 文案与坐标和正文错位，
+    // 对端（Android / iOS）解析不到该 @，本端也匹配不上高亮
+    const body = this.aitManager?.getAitModel() === undefined ? bodyText.trim() : bodyText
 
     if (title.length === 0 && body.length === 0) {
       NECommonUtils.showToast($r('app.string.null_message_not_support'))

@@ -34,6 +34,7 @@ import {
   V2NIMUpdateSelfMemberInfoParams,
   V2NIMUser
 } from '@nimsdk/base';
+import { Logger } from '@nimkit/common';
 import { TeamMemberWithUser } from '@nimkit/chatkit';
 
 @ObservedV2
@@ -50,6 +51,8 @@ export class TeamSettingViewModel {
   @Trace isStickTop: boolean = false
   limit: number = 100
   isSyncing: boolean = false
+  // 上一次分页的 token：用于识别服务端 token 不推进的情况
+  private lastTeamMemberToken: string = ''
   private disposableBag: DisposableBag = new DisposableBag()
   private readonly cloudConversationStrategy: CloudConversationStrategy = new CloudConversationStrategy()
   private readonly localConversationStrategy: LocalConversationStrategy = new LocalConversationStrategy()
@@ -73,37 +76,52 @@ export class TeamSettingViewModel {
       this.isSyncing = true
     }
 
-    let teamMemberResult = await TeamRepo.getTeamMembers(
-      this.teamId,
-      this.teamType,
-      {
-        limit: this.limit,
-        nextToken,
-        direction: V2NIMQueryDirection.V2NIM_QUERY_DIRECTION_ASC
+    try {
+      let teamMemberResult = await TeamRepo.getTeamMembers(
+        this.teamId,
+        this.teamType,
+        {
+          limit: this.limit,
+          nextToken,
+          direction: V2NIMQueryDirection.V2NIM_QUERY_DIRECTION_ASC
+        }
+      )
+
+      let mine =
+        teamMemberResult?.memberList?.find(member => member.getAccId() === ChatKitClient.getLoginUserId())?.teamMember
+
+      if (mine) {
+        this.mineTeamMember = mine
+      } else {
+        this.getMineTeamMember()
       }
-    )
 
-    let mine =
-      teamMemberResult?.memberList?.find(member => member.getAccId() === ChatKitClient.getLoginUserId())?.teamMember
-
-    if (mine) {
-      this.mineTeamMember = mine
-    } else {
-      this.getMineTeamMember()
-    }
-
-    if (teamMemberResult) {
+      if (teamMemberResult) {
+        if (firstPage) {
+          this.teamMemberList.splice(0, this.teamMemberList.length)
+        }
+        this.teamMemberList.push(...teamMemberResult.memberList)
+        // 检查是否有 nextToken，如果有则继续请求下一页；token 未推进说明服务端没有更多数据，
+        // 直接停止，避免递归无限请求
+        if (!teamMemberResult.finished) {
+          const nextToken = teamMemberResult.nextToken
+          if (!nextToken || nextToken === this.lastTeamMemberToken) {
+            Logger.warn('TeamKit', 'team member nextToken not advanced, stop loading |', this.teamId)
+            return
+          }
+          this.lastTeamMemberToken = nextToken
+          await this.getTeamMember(nextToken)
+        }
+      }
+    } catch (err) {
+      // 请求失败也要复位在途标志，否则该页会永久拒绝后续刷新
+      const error = err as Error
+      Logger.error('TeamKit', 'getTeamMembers failed |', this.teamId, error.message)
+      throw new Error(error.message)
+    } finally {
       if (firstPage) {
-        this.teamMemberList.splice(0, this.teamMemberList.length)
+        this.isSyncing = false // 标记所有成员已加载完成 / 失败后复位
       }
-      this.teamMemberList.push(...teamMemberResult.memberList)
-      // 检查是否有 nextToken，如果有则继续请求下一页
-      if (!teamMemberResult.finished) {
-        await this.getTeamMember(teamMemberResult.nextToken)
-      }
-    }
-    if (firstPage) {
-      this.isSyncing = false // 标记所有成员已加载完成
     }
   }
 
@@ -300,13 +318,21 @@ export class TeamSettingViewModel {
    * 置顶或者取消置顶会话
    * @param stickTop 是否置顶
    */
-  stickTopConversation(stickTop: boolean) {
+  async stickTopConversation(stickTop: boolean): Promise<void> {
+    const previous = this.isStickTop
     try {
-      this.getConversationStrategy().stickTopConversation(ConversationIdUtilRepo.teamConversationId(this.teamId),
-        stickTop)
+      // 写入未确认前不改状态；失败时按“未生效”处理
+      await this.getConversationStrategy().stickTopConversation(
+        ConversationIdUtilRepo.teamConversationId(this.teamId), stickTop)
       this.isStickTop = stickTop
     } catch (error) {
-      this.isStickTop = !stickTop
+      const err = error as Error
+      ChatKitClient.logger?.error(`stickTopConversation failed: ${err.message}`)
+      // Toggle 点击后自身已翻转；@Trace 同值赋值不会重建，这里写入尝试值再异步回滚，强制同步一次
+      this.isStickTop = stickTop
+      setTimeout(() => {
+        this.isStickTop = previous
+      }, 0)
     }
   }
 
@@ -314,16 +340,23 @@ export class TeamSettingViewModel {
    * 设置群消息是否通知
    * @param isOn
    */
-  setTeamNotify(isOn: boolean) {
+  async setTeamNotify(isOn: boolean): Promise<void> {
+    const previous = this.isMessageNotify
     try {
-      SettingRepo.setTeamMessageMuteMode(this.teamId, V2NIMTeamType.V2NIM_TEAM_TYPE_NORMAL,
+      // 写入未确认前不改状态；失败时按“未生效”处理
+      await SettingRepo.setTeamMessageMuteMode(this.teamId, V2NIMTeamType.V2NIM_TEAM_TYPE_NORMAL,
         isOn ? V2NIMTeamMessageMuteMode.V2NIM_TEAM_MESSAGE_MUTE_MODE_OFF :
         V2NIMTeamMessageMuteMode.V2NIM_TEAM_MESSAGE_MUTE_MODE_ON)
       this.isMessageNotify = isOn
     } catch (e) {
-      this.isMessageNotify = !isOn
+      const err = e as Error
+      ChatKitClient.logger?.error(`setTeamNotify failed: ${err.message}`)
+      // 同 stickTop：Toggle 已自身翻转，写入尝试值后异步回滚以重建 UI
+      this.isMessageNotify = isOn
+      setTimeout(() => {
+        this.isMessageNotify = previous
+      }, 0)
     }
-
   }
 
   /**

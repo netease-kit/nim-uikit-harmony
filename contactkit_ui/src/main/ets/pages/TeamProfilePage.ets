@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ContactRepo, DisposableBag, ErrorUtils, TeamEventRepo, TeamRepo } from '@nimkit/chatkit';
 import {
   AvatarColorUntil,
@@ -21,7 +21,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 import {
   resolveTeamApplyJoinErrorToastType,
   TeamApplyJoinToastType
@@ -186,7 +186,7 @@ export struct TeamProfilePage {
       return
     }
     this.pathStack.pushPath({
-      name: 'ChatTeamPage',
+      name: RouteNames.CHAT_TEAM_PAGE,
       param: conversationId
     })
   }

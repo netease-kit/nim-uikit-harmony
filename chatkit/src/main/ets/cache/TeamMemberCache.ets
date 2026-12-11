@@ -133,9 +133,12 @@ export class TeamMemberCache {
         if (member) {
           member.teamMember = m
           this.membersMap.set(m.accountId, member)
-          if (m.accountId === ChatKitClient.getLoginUserId()) {
-            this.mineTeamMember = m
-          }
+        } else {
+          // 未命中也要落库：否则未分页到的成员更新与自己群角色更新被静默丢弃
+          this.membersMap.set(m.accountId, new TeamMemberWithUser(m))
+        }
+        if (m.accountId === ChatKitClient.getLoginUserId()) {
+          this.mineTeamMember = m
         }
       })
     }

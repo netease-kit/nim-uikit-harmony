@@ -320,6 +320,13 @@ export class ChatBotSubSessionListViewModel {
 
   private upsertTopic(topic: V2NIMTopic, insertTop: boolean, refreshSummary: boolean = true): void {
     const index = this.allItems.findIndex((item: ChatBotSubSessionItem) => item.topic.topicId === topic.topicId)
+    if (index >= 0) {
+      const existingUpdateTime: number = this.allItems[index].topic.updateTime ?? 0
+      // 迟到事件/过期入参不能覆盖更新版本的快照
+      if ((topic.updateTime ?? 0) < existingUpdateTime) {
+        return
+      }
+    }
     const item = new ChatBotSubSessionItem(topic)
     if (index >= 0) {
       item.summary = this.allItems[index].summary

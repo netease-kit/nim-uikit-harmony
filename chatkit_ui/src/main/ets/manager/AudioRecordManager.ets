@@ -71,10 +71,10 @@ export class AudioRecordManager {
     }
   }
 
-  async startRecordingProcess(path: string) {
-    // 开始录音时重置取消状态，确保本次录音不会被之前的状态影响
-    this._isCancelled = false;
+  // 当前录音文件的 fd：avRecorder 只按 fd:// 写入，关闭由调用方负责
+  private recordFileFd: number = -1
 
+  async startRecordingProcess(path: string) {
     if (this.avRecorder !== undefined) {
       await this.avRecorder.release();
       this.avRecorder = undefined;
@@ -85,7 +85,9 @@ export class AudioRecordManager {
     this.avRecorder = await media.createAVRecorder();
     this.setAudioRecorderCallback();
     // 2.获取录制文件fd赋予avConfig里的url；参考FilePicker文档
+    this.closeRecordFile()
     let file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+    this.recordFileFd = file.fd
     let url = 'fd://' + file.fd
 
     Logger.info('ChatKitUI', "net ease AudioRecorder url is: " + url);
@@ -96,6 +98,8 @@ export class AudioRecordManager {
     // 4.开始录制
     await this.avRecorder.start();
 
+    // 录音器真正就绪后才发布"可录音"状态，避免启动链未完成时对外可见
+    this._isCancelled = false;
     Logger.info('ChatKitUI', 'net ease AudioRecorder start success')
   }
 
@@ -126,7 +130,25 @@ export class AudioRecordManager {
       // 3.释放录制实例
       await this.avRecorder.release();
       this.avRecorder = undefined;
-      // 4.关闭录制文件fd
+      // 4.关闭录制文件fd：录制器释放后再关，避免释放过程中仍在写
+      this.closeRecordFile()
+    }
+  }
+
+  /**
+   * 关闭当前录音文件 fd（幂等，异常只记日志）。
+   */
+  closeRecordFile(): void {
+    if (this.recordFileFd < 0) {
+      return
+    }
+    const fd = this.recordFileFd
+    this.recordFileFd = -1
+    try {
+      fs.closeSync(fd)
+      Logger.info('ChatKitUI', 'net ease record file fd closed: ' + fd)
+    } catch (err) {
+      Logger.warn('ChatKitUI', 'net ease close record file fd error |', fd, err)
     }
   }
 

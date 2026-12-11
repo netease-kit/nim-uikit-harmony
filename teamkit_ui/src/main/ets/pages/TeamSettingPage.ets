@@ -5,15 +5,15 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { TextEditParams } from './TextEditPage'
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   AvatarColorUntil,
   AvatarItem,
   CommonAvatar,
   CommonConfirmDialog,
   NavigationBackBuilder,
-  NECommonUtils,
-  TextEditParams
+  NECommonUtils
 } from '@nimkit/common'
 import {
   V2NIMError,
@@ -174,7 +174,7 @@ export struct TeamSettingPage {
                   }
                 }
                 this.pathStack.pushPath({
-                  name: 'TeamInfoPage',
+                  name: RouteNames.TEAM_INFO_PAGE,
                   param: param,
                   onPop: (popInfo: PopInfo) => {
                     const updatedAvatar = popInfo.result as string | undefined
@@ -218,7 +218,7 @@ export struct TeamSettingPage {
                 teamId: this.teamId
               }
               this.pathStack.pushPath({
-                name: 'TeamMemberListPage',
+                name: RouteNames.TEAM_MEMBER_LIST_PAGE,
                 param: params
               })
             })
@@ -292,7 +292,7 @@ export struct TeamSettingPage {
               .onClick(() => {
                 const conversationId = ChatKitClient.nim.conversationIdUtil.teamConversationId(this.teamViewModel?.teamId)
                 this.pathStack.pushPath({
-                  name: 'PinMessagePage',
+                  name: RouteNames.PIN_MESSAGE_PAGE,
                   param: conversationId,
                 })
               })
@@ -315,7 +315,7 @@ export struct TeamSettingPage {
             // .alignItems(VerticalAlign.Center)
             // .onClick(() => {
             //   this.pathStack.pushPath({
-            //     name: 'TeamHistoryPage',
+            //     name: RouteNames.TEAM_HISTORY_PAGE,
             //     param: this.teamViewModel?.teamId,
             //   })
             // })
@@ -336,7 +336,7 @@ export struct TeamSettingPage {
             .alignItems(VerticalAlign.Center)
             .onClick(() => {
               this.pathStack.pushPath({
-                name: 'SearchFTSHistoryPage',
+                name: RouteNames.SEARCH_FTS_HISTORY_PAGE,
                 param: ChatKitClient.nim.conversationIdUtil.teamConversationId(this.teamViewModel?.teamId),
               })
             })
@@ -411,7 +411,7 @@ export struct TeamSettingPage {
                   showSave: true
                 }
                 this.pathStack.pushPath({
-                  name: 'TextEditPage',
+                  name: RouteNames.TEXT_EDIT_PAGE,
                   param: params,
                   onPop: (popInfo: PopInfo) => {
                     let teamNick = popInfo.result as string | undefined
@@ -490,7 +490,7 @@ export struct TeamSettingPage {
               .onClick(() => {
                 // goto  team manage page
                 this.pathStack.pushPath({
-                  name: 'TeamManagePage',
+                  name: RouteNames.TEAM_MANAGE_PAGE,
                   param: this.teamViewModel?.team
                 })
               })
@@ -586,15 +586,15 @@ export struct TeamSettingPage {
     }
     if (accountId === ChatKitClient.getLoginUserId()) {
       this.pathStack.pushPath({
-        name: 'MineInfoPage'
+        name: RouteNames.MINE_INFO_PAGE
       })
       return
     }
     if (await this.isAIUser(accountId)) {
-      this.pathStack.pushPath({ name: 'AIPersonInfoPage', param: accountId })
+      this.pathStack.pushPath({ name: RouteNames.AI_PERSON_INFO_PAGE, param: accountId })
       return
     }
-    this.pathStack.pushPath({ name: 'PersonInfoPage', param: accountId })
+    this.pathStack.pushPath({ name: RouteNames.PERSON_INFO_PAGE, param: accountId })
   }
 
   aboutToDisappear(): void {
@@ -679,6 +679,11 @@ export struct TeamSettingPage {
       } else {
         this.backToConversationList(false)
       }
+    }).catch((err: Error) => {
+      // 解散失败要回滚全局标志，否则「被移出群」的强制退出弹窗会被永久吞掉
+      ChatKitClient.selfLeaveTeam = false
+      NECommonUtils.showToast($r('app.string.team_dismiss_failed'))
+      ChatKitClient.logger?.error(`dismissTeam failed: ${err.message}`)
     })
   }
 
@@ -729,6 +734,11 @@ export struct TeamSettingPage {
       } else {
         this.backToConversationList(false)
       }
+    }).catch((err: Error) => {
+      // 退群失败同样回滚，否则后续被动退群提醒不再弹出
+      ChatKitClient.selfLeaveTeam = false
+      NECommonUtils.showToast($r('app.string.team_leave_failed'))
+      ChatKitClient.logger?.error(`leftTeam failed: ${err.message}`)
     })
   }
 
@@ -793,7 +803,7 @@ export struct TeamSettingPage {
   //添加新成员
   gotoAddNewMember() {
     this.pathStack.pushPath({
-      name: "PersonSelectPage",
+      name: RouteNames.PERSON_SELECT_PAGE,
       param: new PersonSelectParam(this.teamSelectorCallback,
         this.teamViewModel?.teamMemberList.map(member => member.getAccId()),
         this.getMemberInviteCountLimit(),

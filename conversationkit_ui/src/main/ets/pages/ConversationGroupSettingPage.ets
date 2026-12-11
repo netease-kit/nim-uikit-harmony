@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -102,6 +103,10 @@ export struct ConversationGroupSettingPage {
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off)
+        .onReachEnd(() => {
+          // 成员超过一页时触底继续拉取，否则只会展示第一页
+          this.listViewModel.loadMoreMembers()
+        })
       }
       .width('100%')
       .height('100%')
@@ -310,7 +315,7 @@ export struct ConversationGroupSettingPage {
       return
     }
     this.pathStack.pushPath({
-      name: 'ConversationGroupSelectConversationPage',
+      name: RouteNames.CONVERSATION_GROUP_SELECT_CONVERSATION_PAGE,
       param: new ConversationGroupRouteParam(groupViewModel, group),
       onPop: (popInfo: PopInfo) => {
         if (popInfo.result === true) {

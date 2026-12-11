@@ -5,15 +5,17 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames , FeatureFlags } from '@nimkit/common';
 import {
   ContactRepo,
   DisposableBag,
   FriendEventRepo,
   IMKitConfigCenter,
+  LoginEventRepo,
   NEUserWithFriend,
   TeamEventRepo
 } from '@nimkit/chatkit';
+import { ContactFlatRow, ContactRowDataSource } from '../model/ContactRowDataSource'
 import {
   AvatarColorUntil,
   AvatarItem,
@@ -25,7 +27,13 @@ import {
   ViewItemBuilder
 } from '@nimkit/common';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { V2NIMFriendAddApplication, V2NIMTeamJoinActionInfo } from '@nimsdk/base';
+import {
+  V2NIMDataSyncState,
+  V2NIMDataSyncType,
+  V2NIMError,
+  V2NIMFriendAddApplication,
+  V2NIMTeamJoinActionInfo
+} from '@nimsdk/base';
 import { NEContactItem } from '../model/NEContactItem';
 import { NEContactSection } from '../model/NEContactSection';
 import { ContactViewModel } from '../viewmodel/ContactViewModel';
@@ -106,16 +114,26 @@ export struct ContactPage {
   @Param pathStack: NavPathStack = new NavPathStack()
   @Param onUnreadApplicationChange?: (countString?: string) => void = undefined
   @Param onOpenDetail?: (info: NavPathInfo) => void = undefined
+  /** 首屏内容就绪（首行已渲染或确认为空）时通知外层，用于撤掉覆盖式骨架 */
+  @Param onContactReady?: () => void = undefined
   @Local viewModel: ContactViewModel = new ContactViewModel()
+  // 通讯录列表按行物化：首屏只建一批，滚到底再追加，避免一次构建上万行
+  private rowSource: ContactRowDataSource = new ContactRowDataSource()
   @Local subscriptViewModel: SubscriptionViewModel = new SubscriptionViewModel()
   @Local isFinishedInit: boolean = false
+  // 数据是否已就绪：首次登录时好友要等 SDK 同步完成，期间用骨架屏占位，避免白屏/空态闪烁
+  @Local contactLoading: boolean = true
+  private contactReadyNotified: boolean = false
   @Local headerItems: NEContactItem[] = this.getContactHeaderItems()
   @Local selectedIndex: number = 0; // 用于指定字母导航的选择项
   loadData = async () => {
     try {
       const contactList = await this.viewModel.getFriendList()
       if (contactList !== undefined) {
+        this.refreshRowSource()
         this.isFinishedInit = true
+        // 同步未完成且没有本地好友时继续保持骨架，等 onLoginDataSyncChanged 补齐
+        this.contactLoading = this.rowSource.totalCount() <= 0
       }
       await this.loadCombinedUnreadCount()
     } catch (err) {
@@ -132,18 +150,100 @@ export struct ContactPage {
     this.loadCombinedUnreadCount()
   }
   private onLoadFriendCache = () => {
+    this.refreshRowSource()
     this.isFinishedInit = true;
+    this.contactLoading = false
+  }
+  // 首屏可能在好友全量同步下发前就拉到空列表，同步完成后补拉一次
+  private onLoginDataSyncChanged = (type: V2NIMDataSyncType, state: V2NIMDataSyncState,
+    error?: V2NIMError) => {
+    if (error !== undefined || type !== V2NIMDataSyncType.V2NIM_DATA_SYNC_TYPE_MAIN ||
+      state !== V2NIMDataSyncState.V2NIM_DATA_SYNC_STATE_COMPLETED) {
+      return
+    }
+    this.reloadFriendList()
+  }
+
+  private notifyContactReady(): void {
+    if (this.contactReadyNotified) {
+      return
+    }
+    this.contactReadyNotified = true
+    this.onContactReady?.()
+  }
+
+  private async reloadFriendList(): Promise<void> {
+    const contactList = await this.viewModel.refreshFriendList()
+    if (contactList !== undefined) {
+      this.refreshRowSource()
+      this.isFinishedInit = true
+    }
+    // 同步已完成，无论有没有好友都不再显示骨架
+    this.contactLoading = false
+    if (this.rowSource.totalCount() <= 0) {
+      this.notifyContactReady()
+    }
   }
 
   async aboutToAppear(): Promise<void> {
     this.disposeEventListeners()
     this.disposableBag.addAll([
       FriendEventRepo.onFriendAddApplication(this.onFriendAddApplicationChanged),
-      TeamEventRepo.onReceiveTeamJoinActionInfo(this.onTeamJoinActionInfoChanged)
+      TeamEventRepo.onReceiveTeamJoinActionInfo(this.onTeamJoinActionInfoChanged),
+      LoginEventRepo.onDataSync(this.onLoginDataSyncChanged)
     ])
     ContactRepo.listener.on('loadFriendCache', this.onLoadFriendCache)
 
     this.loadData()
+  }
+
+  // 骨架屏占位行数量（一屏多一点，进入通讯录瞬间就有内容，不再是白屏）
+  private skeletonRows: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+  @Builder
+  SkeletonRowBuilder(withHeader: boolean) {
+    Column() {
+      if (withHeader) {
+        Row() {
+          Row()
+            .width(28)
+            .height(12)
+            .borderRadius(6)
+            .backgroundColor('#EDEFF2')
+        }
+        .width('100%')
+        .height(28)
+        .padding({ left: 16 })
+        .alignItems(VerticalAlign.Center)
+      }
+      Row() {
+        Circle()
+          .width(36)
+          .height(36)
+          .fill('#EDEFF2')
+        Column() {
+          Row()
+            .width('45%')
+            .height(12)
+            .borderRadius(6)
+            .backgroundColor('#EDEFF2')
+          Row()
+            .width('28%')
+            .height(10)
+            .borderRadius(5)
+            .backgroundColor('#F4F5F7')
+            .margin({ top: 8 })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: 12 })
+      }
+      .width('100%')
+      .height(60)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Color.White)
+    }
+    .width('100%')
   }
 
   build() {
@@ -155,11 +255,11 @@ export struct ContactPage {
             firstButtonIcon: $r('app.media.nav_search'),
             secondButtonIcon: $r('app.media.nav_add'),
             firstButtonAction: () => {
-              this.openDetail({ name: 'SearchPage' })
+              this.openDetail({ name: RouteNames.SEARCH_PAGE })
             },
             secondButtonAction: () => {
               this.openDetail({
-                name: 'AddFriendPage'
+                name: RouteNames.ADD_FRIEND_PAGE
               })
             }
           })
@@ -198,7 +298,14 @@ export struct ContactPage {
               .height(6)
             }
 
-            if (this.viewModel.friendSection.totalCount() <= 0 && this.isFinishedInit) {
+            if (this.contactLoading) {
+              ForEach(this.skeletonRows, (item: number) => {
+                ListItem() {
+                  this.SkeletonRowBuilder(item % 3 === 0)
+                }
+                .width('100%')
+              }, (item: number) => `skeleton-${item}`)
+            } else if (this.viewModel.friendSection.totalCount() <= 0 && this.isFinishedInit) {
               ListItem() {
                 CommonEmptyResult({
                   tips: $r('app.string.no_friend')
@@ -209,47 +316,49 @@ export struct ContactPage {
               .height(360)
               .backgroundColor(Color.White)
             } else {
-              LazyForEach(this.viewModel.friendSection, (item: NEContactSection, index) => {
-                ListItemGroup({
-                  header: ListGroupHeader(item.initial)
-                }) {
-                  LazyForEach(item.contacts, (item: NEUserWithFriend, index) => {
-                    ListItem() {
-                      ViewItemBuilder({
-                        avatarItem: new AvatarItem(item.user?.avatar, item.getAvatarName(),
-                          AvatarColorUntil.getBackgroundColorById(item.user?.accountId ?? '')),
-                        title: item.showName(),
-                        itemHeight: 60,
-                        titleIconSize: 36,
-                        titleFontSize: 14,
-                        onlineState:
-                        (IMKitConfigCenter.enableShownOnlineState ?
-                          (this.subscriptViewModel.getOnlineState(item.user?.accountId) ? true : false) : undefined)
-                      })
+              LazyForEach(this.rowSource, (row: ContactFlatRow) => {
+                if (row.isHeader) {
+                  ListItem() {
+                    ListGroupHeader(row.initial)
+                  }
+                  .width('100%')
+                } else {
+                  ListItem() {
+                    ViewItemBuilder({
+                      avatarItem: new AvatarItem(row.friend?.user?.avatar, row.friend?.getAvatarName() ?? '',
+                        AvatarColorUntil.getBackgroundColorById(row.friend?.user?.accountId ?? '')),
+                      title: row.friend?.showName() ?? '',
+                      itemHeight: 60,
+                      titleIconSize: 36,
+                      titleFontSize: 14,
+                      onlineState:
+                      (IMKitConfigCenter.enableShownOnlineState ?
+                        (this.subscriptViewModel.getOnlineState(row.friend?.user?.accountId) ? true : false) : undefined)
+                    })
+                  }
+                  .onAppear(() => {
+                    this.notifyContactReady()
+                    if (IMKitConfigCenter.enableShownOnlineState) {
+                      this.subscriptViewModel.subscribeUserStatusBatch([row.friend?.user?.accountId ?? ''])
                     }
-                    .onAppear(() => {
-                      if (IMKitConfigCenter.enableShownOnlineState) {
-                        this.subscriptViewModel.subscribeUserStatusBatch([item.user?.accountId ?? ''])
-                      }
+                  })
+                  .onDisAppear(() => {
+                    if (IMKitConfigCenter.enableShownOnlineState &&
+                      this.subscriptViewModel.hasReachedSubscriptionLimit()) {
+                      this.subscriptViewModel.unsubscribeUserStatus([row.friend?.user?.accountId ?? ''])
+                    }
+                  })
+                  .width('100%')
+                  .height(60)
+                  .backgroundColor(Color.White)
+                  .onClick(() => {
+                    this.openDetail({
+                      name: RouteNames.PERSON_INFO_PAGE,
+                      param: row.friend?.user?.accountId
                     })
-                    .onDisAppear(() => {
-                      if (IMKitConfigCenter.enableShownOnlineState &&
-                        this.subscriptViewModel.hasReachedSubscriptionLimit()) {
-                        this.subscriptViewModel.unsubscribeUserStatus([item.user?.accountId ?? ''])
-                      }
-                    })
-                    .width('100%')
-                    .height(60)
-                    .backgroundColor(Color.White)
-                    .onClick(() => {
-                      this.openDetail({
-                        name: 'PersonInfoPage',
-                        param: item.user?.accountId
-                      })
-                    })
-                  }, (item: NEUserWithFriend, index) => item.user?.accountId)
+                  })
                 }
-              }, (item: NEContactSection, index) => item.initial)
+              }, (row: ContactFlatRow) => row.isHeader ? `header-${row.initial}` : (row.friend?.user?.accountId ?? ''))
             }
           }
           .width('100%')
@@ -260,6 +369,10 @@ export struct ContactPage {
           // 获取联系人列表滑动位置的索引，并将索引通过selectedIndex同步给右侧字母导航
           .onScrollIndex((start: number, end: number, center: number) => {
             this.selectedIndex = this.getSelectedSectionIndex(start)
+            // 接近已物化末尾时补下一批（滚动式加载）
+            if (end >= this.rowSource.totalCount() - 5) {
+              this.rowSource.loadMore()
+            }
           })
         }
         .width('100%')
@@ -282,7 +395,14 @@ export struct ContactPage {
           .font({ size: 10 })// 指定字母导航的选择项为selectedIndex，完成跟联系人列表的同步
           .selected(this.selectedIndex)// 获取选中字母的索引值，通过listScroller控制列表滑动到对应索引位置
           .onSelect((index: number) => {
-            this.listScroller.scrollToIndex(index + this.getListHeaderOffset())
+            const letter = this.viewModel.initalList[index]
+            const targetRow = this.findFirstRowIndexOfLetter(letter)
+            if (targetRow < 0) {
+              return
+            }
+            // 跳转目标还没物化时，先把到该字母的行补齐
+            this.rowSource.ensureLoadedTo(targetRow)
+            this.listScroller.scrollToIndex(targetRow + this.getListHeaderOffset())
           })
       }
     }
@@ -309,6 +429,36 @@ export struct ContactPage {
       return
     }
     this.pathStack.pushPath(info)
+  }
+
+  /** 把分组的 section 拍平成「字母头 + 好友行」，只做引用不做深拷贝 */
+  private buildFlatRows(): ContactFlatRow[] {
+    const rows: ContactFlatRow[] = []
+    const sections = this.viewModel.friendSection.contactSections
+    sections.forEach((section: NEContactSection) => {
+      rows.push(new ContactFlatRow(true, section.initial))
+      section.contacts.contacts.forEach((friend: NEUserWithFriend) => {
+        rows.push(new ContactFlatRow(false, section.initial, friend))
+      })
+    })
+    return rows
+  }
+
+  private refreshRowSource(): void {
+    this.rowSource.reset(this.buildFlatRows())
+  }
+
+  private findFirstRowIndexOfLetter(letter: string): number {
+    if (letter.length <= 0) {
+      return -1
+    }
+    const rows = this.rowSource.rows()
+    for (let index = 0; index < rows.length; index++) {
+      if (rows[index].isHeader && rows[index].initial === letter) {
+        return index
+      }
+    }
+    return -1
   }
 
   private getListHeaderOffset(): number {
@@ -345,9 +495,11 @@ export struct ContactPage {
         new NEContactItem($r('app.media.contact_my_teams'), $r('app.string.contact_my_teams'), 'MyTeamsPage'),
       )
     }
-    items.push(
-      new NEContactItem($r('app.media.contact_my_bots'), $r('app.string.contact_my_bots'), 'MyBotsPage')
-    )
+    if (FeatureFlags.bot) {
+      items.push(
+        new NEContactItem($r('app.media.contact_my_bots'), $r('app.string.contact_my_bots'), 'MyBotsPage')
+      )
+    }
     if (IMKitConfigCenter.enableAI) {
       items.push(
         new NEContactItem($r('app.media.contact_ai_users'), $r('app.string.contact_ai_users'), 'AIUsersPage')

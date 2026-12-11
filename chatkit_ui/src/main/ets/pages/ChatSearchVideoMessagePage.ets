@@ -4,7 +4,7 @@
  *  found in the LICENSE file.
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   CommonEmptyResult,
   NavigationBackBuilder,
@@ -258,7 +258,7 @@ export struct ChatSearchVideoMessagePage {
   forwardMessage = () => {
     if (ErrorUtils.checkNetworkAndToast()) {
       this.pathStack.pushPath({
-        name: 'ConversationSelectPage',
+        name: RouteNames.CONVERSATION_SELECT_PAGE,
         param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
       })
     }

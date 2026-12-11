@@ -12,6 +12,8 @@ import { V2NIMLoginStatus, V2NIMUserStatus, V2NIMUserStatusSubscribeResult } fro
 import { ChatKitClient } from '../ChatKitClient';
 import { subscriptionOnlineStateDuration } from '../constant/Constant';
 
+const TAG: string = 'SubscriptionRepo';
+
 interface SubscriptionOnlineExtension {
   online?: number[]
 }
@@ -50,8 +52,15 @@ export class SubscriptionRepo {
         immediateSync: true
       }) ?? [];
 
-      if (!SubscriptionRepo.subscriptionArray.includes(accountId)) {
+      // 只把真正订阅成功的账号记为已订阅：失败账号留在可重试状态
+      // 并发退订会从 in-flight 集合移除该账号：此时不能再把它记为已订阅
+      if (!SubscriptionRepo.subscriptionInFlightSet.has(accountId)) {
+        ChatKitClient.logger?.warn(TAG, 'subscribe result superseded by unsubscribe, skip', accountId)
+      } else if (!failedSubscribeUsers.includes(accountId) &&
+        !SubscriptionRepo.subscriptionArray.includes(accountId)) {
         SubscriptionRepo.subscriptionArray.push(accountId);
+      } else if (failedSubscribeUsers.includes(accountId)) {
+        ChatKitClient.logger?.warn(TAG, 'subscribeUserStatus failed, keep retryable', accountId)
       }
 
       return failedSubscribeUsers;

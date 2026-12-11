@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, NEAIUserCache, TeamRepo, IMKitConfigCenter } from '@nimkit/chatkit'
 import {
   AvatarColorUntil,
@@ -66,15 +66,15 @@ struct TeamManagerListPage {
     }
     if (accountId === ChatKitClient.getLoginUserId()) {
       this.pathStack.pushPath({
-        name: 'MineInfoPage'
+        name: RouteNames.MINE_INFO_PAGE
       })
       return
     }
     if (await this.isAIUser(accountId)) {
-      this.pathStack.pushPath({ name: 'AIPersonInfoPage', param: accountId })
+      this.pathStack.pushPath({ name: RouteNames.AI_PERSON_INFO_PAGE, param: accountId })
       return
     }
-    this.pathStack.pushPath({ name: 'PersonInfoPage', param: accountId })
+    this.pathStack.pushPath({ name: RouteNames.PERSON_INFO_PAGE, param: accountId })
   }
 
   build() {
@@ -139,7 +139,7 @@ struct TeamManagerListPage {
           mode: TeamMemberSelectorMode.ADD_MANAGER
         }
         this.pathStack.pushPath({
-          name: 'TeamMemberSelectorPage',
+          name: RouteNames.TEAM_MEMBER_SELECTOR_PAGE,
           param: params,
           onPop: (popInfo: PopInfo) => {
             let selectList = popInfo.result as string[]

@@ -22,11 +22,43 @@ export class FileUtils {
     if (src === dest) {
       return
     }
+    let file: fs.File | undefined = undefined
     try {
-      const file = fs.openSync(src, fs.OpenMode.READ_ONLY)
+      file = fs.openSync(src, fs.OpenMode.READ_ONLY)
       fs.copyFileSync(file.fd, dest)
     } catch (err) {
       console.error('netease copy file failed', err);
+    } finally {
+      if (file !== undefined) {
+        try {
+          fs.closeSync(file)
+        } catch (err) {
+          console.error('netease close file failed', err);
+        }
+      }
+    }
+  }
+
+  /**
+   * 把 uri 指向的文件异步拷贝到缓存目录，返回目标路径。
+   * 用异步 copyFile 避免在 UI 线程同步拷贝整张原图；句柄在 finally 关闭。
+   */
+  static async copyToCache(srcPath: string, dir: string): Promise<string> {
+    const filePathSplit = srcPath.split('/')
+    const dest = dir + '/' + filePathSplit[filePathSplit.length - 1]
+    let file: fs.File | undefined = undefined
+    try {
+      file = await fs.open(srcPath, fs.OpenMode.READ_ONLY)
+      await fs.copyFile(file.fd, dest)
+      return dest
+    } finally {
+      if (file !== undefined) {
+        try {
+          await fs.close(file)
+        } catch (err) {
+          console.error('netease close file failed', err);
+        }
+      }
     }
   }
 

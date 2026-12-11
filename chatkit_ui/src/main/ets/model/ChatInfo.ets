@@ -442,13 +442,14 @@ export class MessageDataSource implements IDataSource {
   }
 
   public delete(msgClientId: string) {
-    this.messageData.forEach((msg, index, msgList) => {
-      if (msgClientId === msg.message.messageClientId) {
+    // 用下标循环：forEach 里的 return 只跳出当前回调，splice 后还会继续遍历已变数组
+    for (let index = this.messageData.length - 1; index >= 0; index--) {
+      if (msgClientId === this.messageData[index].message.messageClientId) {
         this.messageData.splice(index, 1)
         this.notifyDataDelete(index)
-        return
+        break
       }
-    })
+    }
   }
 
   public deleteWithIndex(index: number) {

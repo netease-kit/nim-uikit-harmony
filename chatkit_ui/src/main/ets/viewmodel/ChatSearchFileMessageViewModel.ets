@@ -68,6 +68,10 @@ export class ChatSearchFileMessageViewModel {
   @Trace messageInfoList: NIMMessageInfo[] = []
   // 按日期分组的消息列表
   @Trace groupedMessageList: DateGroupedMessages[] = []
+  // 已完成转换的消息数量，翻页时只转换新增部分，避免整表重建
+  private convertedCount: number = 0
+  // 日期分组索引，翻页时复用同一批 NIMMessageInfo 对象
+  private dateGroupMap: Map<string, DateGroupedMessages> = new Map()
   // 消息删除或撤回标志
   @Trace revokeAndeDeleteMission = false
   // user map
@@ -176,49 +180,39 @@ export class ChatSearchFileMessageViewModel {
     }
   }
 
-  // 将 V2NIMMessage 转换为 NIMMessageInfo 并按日期分组
+  // 将新增的 V2NIMMessage 转换为 NIMMessageInfo 并按日期分组（只处理增量部分）
   private convertToMessageInfoList() {
-    this.messageInfoList = []
-    let lastMessageTime = 0
-    for (let i = 0; i < this.messageList.length; i++) {
+    let lastMessageTime = this.messageInfoList.length > 0 ?
+      this.messageInfoList[this.messageInfoList.length - 1].message.createTime : 0
+    const touchedKeys: Set<string> = new Set()
+    for (let i = this.convertedCount; i < this.messageList.length; i++) {
       const msg = this.messageList[i]
       const msgInfo = new NIMMessageInfo(msg)
       msgInfo.setLastMessageTime(lastMessageTime)
       lastMessageTime = msg.createTime
       this.messageInfoList.push(msgInfo)
-    }
-
-    // 按日期分组
-    this.groupMessagesByDate()
-  }
-
-  // 按日期分组消息
-  private groupMessagesByDate() {
-    // 用于存储日期 -> 消息列表的映射
-    const dateMap: Map<string, DateGroupedMessages> = new Map()
-
-    for (const msgInfo of this.messageInfoList) {
-      const createTime = msgInfo.message.createTime
-      const dateKey = this.getDateKey(createTime)
-      const dateLabel = this.formatDateLabel(createTime)
-      const dateTimestamp = this.getDayStartTimestamp(createTime)
-
-      if (!dateMap.has(dateKey)) {
-        dateMap.set(dateKey, new DateGroupedMessages(dateLabel, dateTimestamp))
+      const dateKey: string = this.getDateKey(msg.createTime)
+      let group: DateGroupedMessages | undefined = this.dateGroupMap.get(dateKey)
+      if (group === undefined) {
+        group = new DateGroupedMessages(this.formatDateLabel(msg.createTime), this.getDayStartTimestamp(msg.createTime))
+        this.dateGroupMap.set(dateKey, group)
       }
-
-      const group = dateMap.get(dateKey)!
       group.messages.push(msgInfo)
+      touchedKeys.add(dateKey)
     }
-
-    // 将 Map 转换为数组并按日期时间戳排序（时间早的在前，时间晚的在后）
-    this.groupedMessageList = Array.from(dateMap.values())
+    this.convertedCount = this.messageList.length
+    if (touchedKeys.size === 0) {
+      return
+    }
+    // 只重排受影响的日期分组，其余分组与列表项保持原对象，避免整表刷新
+    touchedKeys.forEach((dateKey: string) => {
+      const group: DateGroupedMessages | undefined = this.dateGroupMap.get(dateKey)
+      if (group !== undefined) {
+        group.messages = group.messages.sort((a, b) => b.message.createTime - a.message.createTime)
+      }
+    })
+    this.groupedMessageList = Array.from(this.dateGroupMap.values())
       .sort((a, b) => b.dateTimestamp - a.dateTimestamp)
-
-    // 每个分组内的消息也按 createTime 排序（时间早的在前）
-    for (const group of this.groupedMessageList) {
-      group.messages = group.messages.sort((a, b) => b.message.createTime - a.message.createTime)
-    }
   }
 
   // 获取月份的唯一标识（年-月）
@@ -312,9 +306,20 @@ export class ChatSearchFileMessageViewModel {
     this.messageList = []
     this.messageInfoList = []
     this.groupedMessageList = []
+    this.dateGroupMap.clear()
+    this.convertedCount = 0
     this.pageToken = undefined
     this.hasMore = true
     this.isLoading = false
+  }
+
+  // 删除/撤回后原始列表长度变化，增量游标失效，需要整体重建一次（低频事件，可接受）
+  private rebuildMessageInfoList(): void {
+    this.messageInfoList = []
+    this.groupedMessageList = []
+    this.dateGroupMap.clear()
+    this.convertedCount = 0
+    this.convertToMessageInfoList()
   }
 
   // 删除消息回调
@@ -335,6 +340,7 @@ export class ChatSearchFileMessageViewModel {
         this.groupedMessageList = this.groupedMessageList.filter(group => group.messages.length > 0)
       }
     }
+    this.rebuildMessageInfoList()
     this.revokeAndeDeleteMission = true
   }
   // 撤回消息回调
@@ -355,6 +361,7 @@ export class ChatSearchFileMessageViewModel {
         this.groupedMessageList = this.groupedMessageList.filter(group => group.messages.length > 0)
       }
     }
+    this.rebuildMessageInfoList()
     this.revokeAndeDeleteMission = true
   }
 

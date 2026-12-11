@@ -180,16 +180,44 @@ export class ChatKitClient {
    * 等待登录后执行
    */
   static runAfterLoggedIn(fn: Function) {
-    if (ChatKitClient.nim.loginService?.getLoginStatus() === V2NIMLoginStatus.V2NIM_LOGIN_STATUS_LOGINED) {
-      fn()
-    } else {
-      const onLoginStatusFunc = (status: V2NIMLoginStatus) => {
-        if (status === V2NIMLoginStatus.V2NIM_LOGIN_STATUS_LOGINED) {
-          fn()
-          ChatKitClient.nim.loginService.off('onLoginStatus', onLoginStatusFunc)
-        }
+    const nim = ChatKitClient.nim
+    // 未初始化（如启动早期）时直接放弃，避免访问 undefined 的 loginService 抛错
+    if (nim === undefined || nim === null) {
+      return
+    }
+    const loginService = nim.loginService
+    if (!loginService) {
+      return
+    }
+    let executed = false
+    let onLoginStatusFunc: (status: V2NIMLoginStatus) => void = () => {}
+    // 执行一次：事件回调与注册后的复查可能同时命中，用 executed 兜住
+    const runOnce = (): void => {
+      if (executed) {
+        return
       }
-      ChatKitClient.nim.loginService.on('onLoginStatus', onLoginStatusFunc)
+      executed = true
+      // 先注销再执行副作用：fn 抛错也不会把监听留在登录服务上
+      loginService.off('onLoginStatus', onLoginStatusFunc)
+      try {
+        fn()
+      } catch (err) {
+        ChatKitClient.logger?.error(`runAfterLoggedIn callback error: ${JSON.stringify(err)}`)
+      }
+    }
+    onLoginStatusFunc = (status: V2NIMLoginStatus): void => {
+      if (status === V2NIMLoginStatus.V2NIM_LOGIN_STATUS_LOGINED) {
+        runOnce()
+      }
+    }
+    if (loginService.getLoginStatus() === V2NIMLoginStatus.V2NIM_LOGIN_STATUS_LOGINED) {
+      runOnce()
+      return
+    }
+    loginService.on('onLoginStatus', onLoginStatusFunc)
+    // 注册期间登录可能已完成、事件已错过，需要再确认一次状态
+    if (loginService.getLoginStatus() === V2NIMLoginStatus.V2NIM_LOGIN_STATUS_LOGINED) {
+      runOnce()
     }
   }
 
@@ -248,7 +276,10 @@ export class ChatKitClient {
   private static onRevokeFun = (messages: V2NIMMessageRevokeNotification[]) => {
     messages.forEach((msg, index, messages) => {
       if (msg.messageRefer.conversationId !== ChatKitClient.currentConversationId) {
-        saveLocalRevokeMessageFormOther(msg.messageRefer.conversationId, msg, false)
+        // 落库失败曾是完全 fire-and-forget：失败无日志、无重试，撤回提示永久丢失
+        saveLocalRevokeMessageFormOther(msg.messageRefer.conversationId, msg, false).catch((error: Error) => {
+          ChatKitClient.logger?.error(`save local revoke message failed: ${error.message}`)
+        })
       }
     })
   }

@@ -51,9 +51,12 @@ export class ConversationGroupViewModel {
   private accountId: string = ''
   private cloudGroups: V2NIMConversationGroup[] = []
   private customUnreadCountMap: Map<string, number> = new Map()
+  // 每个分组未读数的本地版本：推送更新时自增，用于阻止拉取结果回退覆盖
+  private customUnreadVersionMap: Map<string, number> = new Map()
   private defaultCounts: ConversationGroupDefaultCounts = new ConversationGroupDefaultCounts()
   private defaultNames: ConversationGroupDefaultNames = new ConversationGroupDefaultNames('', '', '')
   private hasAddedEventListener: boolean = false
+  private isDestroyed: boolean = false
 
   setDefaultNames(defaultNames: ConversationGroupDefaultNames): void {
     this.defaultNames = defaultNames
@@ -69,13 +72,21 @@ export class ConversationGroupViewModel {
       const groups = await ConversationGroupRepo.getConversationGroupList()
       this.cloudGroups = groups ?? []
       const groupIds = this.cloudGroups.map((group: V2NIMConversationGroup): string => group.groupId)
-      this.store?.load(this.accountId, groupIds)
+      // 空集合可能是查询失败被吞成空数组：此时不能当权威快照剪枝并持久化用户配置
+      if (this.cloudGroups.length > 0) {
+        this.store?.load(this.accountId, groupIds)
+      }
       this.rebuildGroups()
       await this.refreshCustomUnreadCounts()
+      if (this.isDestroyed) {
+        ChatKitClient.logger?.warn(TAG, 'initConversationGroups finished after destroy, skip listener')
+        return
+      }
       this.addEventListener()
       this.isFinishedLoad = true
     } catch (e) {
       ChatKitClient.logger?.error(TAG, 'initConversationGroups', e)
+      // 查询失败不能把空集合当权威快照：跳过 load（其内部会按 groupIds 剪枝并持久化）
       this.rebuildGroups()
       this.isFinishedLoad = true
     }
@@ -249,6 +260,8 @@ export class ConversationGroupViewModel {
     if (groupId.length <= 0) {
       return
     }
+    // 推送值优先：记录版本，拉取回写时据此判断是否已被更新覆盖
+    this.customUnreadVersionMap.set(groupId, (this.customUnreadVersionMap.get(groupId) ?? 0) + 1)
     this.customUnreadCountMap.set(groupId, unreadCount)
     this.rebuildGroups()
   }
@@ -287,8 +300,13 @@ export class ConversationGroupViewModel {
       return
     }
     try {
+      const versionBefore: number = this.customUnreadVersionMap.get(groupId) ?? 0
       const unreadCount = await ConversationGroupRepo.getUnreadCountByGroupId(groupId)
-      this.customUnreadCountMap.set(groupId, unreadCount ?? 0)
+      // 拉取期间收到推送（版本变化）就不覆盖，避免红点回退
+      const versionNow: number = this.customUnreadVersionMap.get(groupId) ?? 0
+      if (versionNow === versionBefore) {
+        this.customUnreadCountMap.set(groupId, unreadCount ?? 0)
+      }
       if (!this.subscribedGroupIds.has(groupId)) {
         if (ConversationGroupRepo.safeSubscribeUnreadCountByGroupId(groupId)) {
           this.subscribedGroupIds.add(groupId)

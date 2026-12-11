@@ -17,11 +17,13 @@ export class MyBotsViewModel {
 
   private static readonly MAX_BOT_COUNT = 10
   private static memoryBotList: V2NIMUserAIBot[] = []
+  // 缓存必须带账号维度：切账号后不能先渲染上一个账号的机器人
+  private static memoryBotOwnerAccountId: string = ''
+  // 列表代际：本地增删改会自增，整表刷新只在代际未变时回写，避免覆盖在途变更
+  private static memoryBotGeneration: number = 0
 
   constructor() {
-    if (MyBotsViewModel.memoryBotList.length > 0) {
-      this.botList = [...MyBotsViewModel.memoryBotList]
-    }
+    this.restoreMemoryBotList()
   }
 
   private static sortBots(bots: V2NIMUserAIBot[]): V2NIMUserAIBot[] {
@@ -38,7 +40,18 @@ export class MyBotsViewModel {
     })
   }
 
+  private static currentAccountId(): string {
+    return ChatKitClient.getLoginUserId() ?? ''
+  }
+
   private restoreMemoryBotList(): boolean {
+    const accountId = MyBotsViewModel.currentAccountId()
+    // 账号不一致时直接丢弃旧缓存，避免串号展示
+    if (accountId.length <= 0 || MyBotsViewModel.memoryBotOwnerAccountId !== accountId) {
+      MyBotsViewModel.memoryBotList = []
+      MyBotsViewModel.memoryBotOwnerAccountId = accountId
+      return false
+    }
     if (MyBotsViewModel.memoryBotList.length > 0) {
       this.botList = [...MyBotsViewModel.memoryBotList]
       return true
@@ -55,6 +68,7 @@ export class MyBotsViewModel {
         return
       }
 
+      const generationBefore = MyBotsViewModel.memoryBotGeneration
       const allBots: V2NIMUserAIBot[] = []
       let pageToken: string | undefined = undefined
       let hasMore = true
@@ -69,6 +83,12 @@ export class MyBotsViewModel {
           }
           hasMore = result.hasMore
           pageToken = result.nextToken
+          // 锚点为空时不再继续翻页，避免退化为重复拉取第一页导致列表无界增长、loading 不复位
+          if (hasMore && !pageToken) {
+            Logger.warn('ContactKit', 'MyBotsViewModel loadBotList nextToken is empty, stop paging, count='
+              + allBots.length)
+            hasMore = false
+          }
         } else {
           hasMore = false
         }
@@ -77,8 +97,13 @@ export class MyBotsViewModel {
       Logger.info('ContactKit', 'MyBotsViewModel loadBotList result count: ' + allBots.length +
         ', first bot name: ' + (allBots.length > 0 ? (allBots[0].name ?? 'undefined') : 'empty'))
       const sortedBots = MyBotsViewModel.sortBots(allBots)
+      if (MyBotsViewModel.memoryBotGeneration !== generationBefore) {
+        Logger.warn('ContactKit', 'loadBotList skipped stale write-back')
+        return
+      }
       this.botList = sortedBots
       MyBotsViewModel.memoryBotList = [...sortedBots]
+      MyBotsViewModel.memoryBotOwnerAccountId = MyBotsViewModel.currentAccountId()
     } catch (err) {
       Logger.error('ContactKit', 'loadBotList error: ' + JSON.stringify(err))
       const restored = this.restoreMemoryBotList()
@@ -103,7 +128,9 @@ export class MyBotsViewModel {
         break
       }
     }
+    MyBotsViewModel.memoryBotGeneration++
     MyBotsViewModel.memoryBotList = [...this.botList]
+    MyBotsViewModel.memoryBotOwnerAccountId = MyBotsViewModel.currentAccountId()
   }
 
   updateBot(bot: V2NIMUserAIBot): boolean {
@@ -111,6 +138,7 @@ export class MyBotsViewModel {
       if (this.botList[index].accid === bot.accid) {
         this.botList.splice(index, 1, bot)
         MyBotsViewModel.memoryBotList = [...this.botList]
+    MyBotsViewModel.memoryBotOwnerAccountId = MyBotsViewModel.currentAccountId()
         return true
       }
     }
@@ -119,6 +147,8 @@ export class MyBotsViewModel {
 
   addBot(bot: V2NIMUserAIBot): void {
     this.botList.unshift(bot)
+    MyBotsViewModel.memoryBotGeneration++
     MyBotsViewModel.memoryBotList = MyBotsViewModel.sortBots(this.botList)
+    MyBotsViewModel.memoryBotOwnerAccountId = MyBotsViewModel.currentAccountId()
   }
 }

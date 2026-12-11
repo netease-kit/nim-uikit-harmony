@@ -290,7 +290,12 @@ export class ChatBotSubSessionViewModel extends ChatP2PViewModel {
     return result
   }
 
-  async sendMessage(msg: V2NIMMessage, params?: V2NIMSendMessageParams, progress?: (percentage: number) => void): Promise<void> {
+  // 话题消息要在发送成功后创建/更新 topic，必须等发送结果，不能提前返回
+  protected shouldWaitTextSendResult(): boolean {
+    return true
+  }
+
+  async sendMessage(msg: V2NIMMessage, params?: V2NIMSendMessageParams, progress?: (percentage: number) => void): Promise<boolean> {
     try {
       if (this.isPlaceholderTopic || this.currentTopic === undefined) {
         this.addPendingTopicMessage(msg.messageClientId)
@@ -300,8 +305,17 @@ export class ChatBotSubSessionViewModel extends ChatP2PViewModel {
         sendMessageParams: mergedParams
       }
       if (this.isPlaceholderTopic || this.currentTopic === undefined) {
+        // 空 topicName 不能下发：服务端会建出无名 Topic；空则回退到"未命名"文案，仍为空则中止
+        let autoTopicName = this.buildAutoTopicName(msg).trim()
+        if (autoTopicName.length <= 0) {
+          autoTopicName = getContext().resourceManager.getStringSync($r('app.string.chat_bot_sub_session_untitled').id)
+        }
+        if (autoTopicName.length <= 0) {
+          Logger.error('ChatKitUI', `${CHAT_BOT_TOPIC_TAG} empty topicName, skip create topic`)
+          return false
+        }
         topicParams.createTopicParams = {
-          topicName: this.buildAutoTopicName(msg)
+          topicName: autoTopicName
         }
       }
       Logger.info('ChatKitUI', `${CHAT_BOT_TOPIC_TAG} topicService.sendTopicMessage conversationId=${this.conversationId} topicId=${this.currentTopic?.topicId ?? -1} create=${this.currentTopic === undefined}`)
@@ -332,27 +346,33 @@ export class ChatBotSubSessionViewModel extends ChatP2PViewModel {
       if (result.message.aiConfig) {
         NECommonUtils.showToast($r('app.string.chat_ai_message_progressing'))
       }
+      return true
     } catch (error) {
       this.removePendingTopicMessage(msg.messageClientId)
       const err = error as BusinessError
       Logger.error('ChatKitUI', 'netease send topic message error', err.code, err.message)
       sendMessageFailedTips(msg, err, this.conversationId)
+      // 消息已创建并进入发送流程，失败态由消息气泡承载
+      return true
     }
   }
 
   async replyMessage(msg: V2NIMMessage, replyMsg: V2NIMMessage, params?: V2NIMSendMessageParams,
-    progress?: (percentage: number) => void): Promise<void> {
+    progress?: (percentage: number) => void): Promise<boolean> {
     if (!this.currentTopic) {
-      this.sendMessage(msg, params, progress)
-      return
+      return this.sendMessage(msg, params, progress)
     }
     const mergedParams = this.beforeSendMessage(params)
     Logger.info('ChatKitUI', `${CHAT_BOT_TOPIC_TAG} topicService.replyTopicMessage topicId=${this.currentTopic.topicId}`)
-    TopicRepo.replyTopicMessage(msg, replyMsg, this.currentTopic, mergedParams, progress)
-      .catch((err: BusinessError) => {
-        Logger.error('ChatKitUI', 'net ease reply topic message error', err.code, err.message)
-        sendMessageFailedTips(msg, err, this.conversationId)
-      })
+    try {
+      await TopicRepo.replyTopicMessage(msg, replyMsg, this.currentTopic, mergedParams, progress)
+      return true
+    } catch (error) {
+      const err = error as BusinessError
+      Logger.error('ChatKitUI', 'net ease reply topic message error', err.code, err.message)
+      sendMessageFailedTips(msg, err, this.conversationId)
+      return true
+    }
   }
 
   async getMoreMessageList(): Promise<NIMMessageInfo[]> {
@@ -441,7 +461,7 @@ export class ChatBotSubSessionViewModel extends ChatP2PViewModel {
       params = {
         pushConfig: {
           forcePush: true,
-          forcePushAccountIds: pushList.length >= 0 ? pushList : undefined
+          forcePushAccountIds: pushList.length > 0 ? pushList : undefined
         }
       }
     }

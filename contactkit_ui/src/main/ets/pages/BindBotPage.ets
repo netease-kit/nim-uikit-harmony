@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ConversationRepo, ErrorUtils, IMKitConfigCenter, LocalConversationRepo, UserAIBotManager } from '@nimkit/chatkit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { V2NIMGetUserAIBotListParams, V2NIMGetUserAIBotListResult, V2NIMUserAIBot } from '@nimsdk/base';
@@ -210,7 +210,7 @@ export struct BindBotPage {
             }
             .onClick(() => {
               this.pathStack.pushPath({
-                name: 'CreateBotPage',
+                name: RouteNames.CREATE_BOT_PAGE,
                 param: this.qrcode,
                 onPop: (popInfo: PopInfo) => {
                   const result = popInfo.result as V2NIMUserAIBot | string | undefined

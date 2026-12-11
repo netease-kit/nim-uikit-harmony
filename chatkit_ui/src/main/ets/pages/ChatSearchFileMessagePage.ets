@@ -4,7 +4,7 @@
  *  found in the LICENSE file.
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { AvatarColorUntil, AvatarItem, CommonAvatar, CommonEmptyResult, NavigationBackBuilder, NECommonUtils, UserAvatarNameItem } from '@nimkit/common'
 import { ChatSearchFileMessageParams, ChatSearchFileMessageViewModel, DateGroupedMessages } from '../viewmodel/ChatSearchFileMessageViewModel'
 import { NIMMessageInfo } from '../model/NIMMessageInfo'
@@ -108,6 +108,55 @@ struct FileMessageActionDialog {
     }
     .height(this.getDialogHeight())
     .backgroundColor(Color.Transparent)
+  }
+}
+
+/**
+ * 文件搜索结果列表项：日期标题项或文件消息项。
+ * 用扁平结构配合 LazyForEach，避免 List 内两层 ForEach 一次性构建全部条目。
+ */
+class FileSearchListItem {
+  key: string
+  isHeader: boolean
+  dateLabel: string
+  message: NIMMessageInfo | undefined
+
+  constructor(key: string, isHeader: boolean, dateLabel: string, message?: NIMMessageInfo) {
+    this.key = key
+    this.isHeader = isHeader
+    this.dateLabel = dateLabel
+    this.message = message
+  }
+}
+
+class FileSearchListDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = []
+  private items: FileSearchListItem[] = []
+
+  totalCount(): number {
+    return this.items.length
+  }
+
+  getData(index: number): FileSearchListItem {
+    return this.items[index]
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener)
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener)
+    if (index >= 0) {
+      this.listeners.splice(index, 1)
+    }
+  }
+
+  setItems(items: FileSearchListItem[]): void {
+    this.items = items
+    this.listeners.forEach((listener: DataChangeListener) => listener.onDataReloaded())
   }
 }
 
@@ -335,7 +384,7 @@ export struct ChatSearchFileMessagePage {
   forwardMessage = () => {
     if (ErrorUtils.checkNetworkAndToast()) {
       this.pathStack.pushPath({
-        name: 'ConversationSelectPage',
+        name: RouteNames.CONVERSATION_SELECT_PAGE,
         param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
       })
     }
@@ -361,6 +410,25 @@ export struct ChatSearchFileMessagePage {
       // 重置标志
       this.viewModel.resetRevokeAndeDeleteMission()
     }
+  }
+
+  private fileListDataSource: FileSearchListDataSource = new FileSearchListDataSource()
+
+  @Monitor("viewModel.groupedMessageList")
+  onGroupedMessageListChange(monitor: IMonitor) {
+    this.rebuildFileListItems()
+  }
+
+  // 把按日期分组的结果摊平成「日期标题 + 文件项」的一维列表，交给 LazyForEach 懒加载
+  private rebuildFileListItems(): void {
+    const items: FileSearchListItem[] = []
+    this.viewModel.groupedMessageList.forEach((group: DateGroupedMessages) => {
+      items.push(new FileSearchListItem(`header_${group.getUniqueKey()}`, true, group.dateLabel))
+      group.messages.forEach((message: NIMMessageInfo) => {
+        items.push(new FileSearchListItem(message.message.messageClientId, false, group.dateLabel, message))
+      })
+    })
+    this.fileListDataSource.setItems(items)
   }
 
   // 初始化数据
@@ -399,6 +467,7 @@ export struct ChatSearchFileMessagePage {
       }
 
       await this.viewModel.searchMessages()
+      this.rebuildFileListItems()
 
       // 首次加载时滚动到顶部
       if (scrollToTop && this.viewModel.groupedMessageList.length > 0) {
@@ -452,25 +521,21 @@ export struct ChatSearchFileMessagePage {
         } else {
           // 按日期分组的文件消息列表
           List({ scroller: this.listScroller }) {
-            // 遍历每个日期分组
-            ForEach(this.viewModel.groupedMessageList, (group: DateGroupedMessages) => {
-              // 日期标题（按年月分组）
+            // 日期标题与文件项混排，交给 LazyForEach 按需创建
+            LazyForEach(this.fileListDataSource, (item: FileSearchListItem) => {
               ListItem() {
-                Text(this.formatGroupTitle(group.dateLabel))
-                  .fontSize(14)
-                  .fontColor('#666666')
-                  .fontWeight(FontWeight.Medium)
-                  .width('100%')
-                  .padding({ left: 20, top: 16, bottom: 8 })
-              }
-
-              // 该日期下的文件列表
-              ForEach(group.messages, (item: NIMMessageInfo) => {
-                ListItem() {
+                if (item.isHeader) {
+                  Text(this.formatGroupTitle(item.dateLabel))
+                    .fontSize(14)
+                    .fontColor('#666666')
+                    .fontWeight(FontWeight.Medium)
+                    .width('100%')
+                    .padding({ left: 20, top: 16, bottom: 8 })
+                } else if (item.message !== undefined) {
                   FileMessageItemWithSender({
-                    message: item,
+                    message: item.message,
                     chatInfo: this.chatInfo,
-                    userInfo: this.viewModel.userMap.get(item.message.senderId),
+                    userInfo: this.viewModel.userMap.get(item.message.message.senderId),
                     onMessageItemClick: (msg) => {
                       if (msg !== undefined) {
                         downLoadAndOpenFile(msg, getContext(this), this.chatInfo)
@@ -481,8 +546,8 @@ export struct ChatSearchFileMessagePage {
                     },
                   })
                 }
-              }, (item: NIMMessageInfo) => item.message.messageClientId)
-            }, (group: DateGroupedMessages) => group.getUniqueKey())
+              }
+            }, (item: FileSearchListItem) => item.key)
 
             // 底部加载状态
             ListItem() {
@@ -516,6 +581,7 @@ export struct ChatSearchFileMessagePage {
           .width('100%')
           .height('100%')
           .layoutWeight(1)
+          .cachedCount(6)
           .backgroundColor($r('sys.color.white'))
           .onReachEnd(() => {
             // 滚动到底部时加载更多历史消息

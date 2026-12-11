@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -84,15 +85,15 @@ struct TeamMemberListPage {
     }
     if (accountId === ChatKitClient.getLoginUserId()) {
       this.pathStack.pushPath({
-        name: 'MineInfoPage'
+        name: RouteNames.MINE_INFO_PAGE
       })
       return
     }
     if (await this.isAIUser(accountId)) {
-      this.pathStack.pushPath({ name: 'AIPersonInfoPage', param: accountId })
+      this.pathStack.pushPath({ name: RouteNames.AI_PERSON_INFO_PAGE, param: accountId })
       return
     }
-    this.pathStack.pushPath({ name: 'PersonInfoPage', param: accountId })
+    this.pathStack.pushPath({ name: RouteNames.PERSON_INFO_PAGE, param: accountId })
   }
 
   build() {

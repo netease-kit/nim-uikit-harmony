@@ -288,8 +288,14 @@ export class SearchFTSHistoryViewModel {
         const newMessage: V2NIMMessage = assign({}, oldMessage)
         newMessage.text = getContext().resourceManager.getStringByNameSync('chat_msg_undo_tips')
         // 替换整个 message 对象引用，触发 UI 更新
+        // 延时期间列表可能被新搜索/删除重建：按下标回写会写到别的消息或越界，必须先重新定位
+        const targetItem = this.historyList[revokeIndex]
         setTimeout(() => {
-          this.historyList[revokeIndex].message = newMessage
+          const currentIndex = this.historyList.indexOf(targetItem)
+          if (currentIndex < 0) {
+            return
+          }
+          this.historyList[currentIndex].message = newMessage
         }, 200)
       }
     }

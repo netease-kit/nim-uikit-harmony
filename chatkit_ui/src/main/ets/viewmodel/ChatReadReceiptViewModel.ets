@@ -35,7 +35,9 @@ export class ChatReadReceiptViewModel {
         (result) => {
           this.readReceiptDetail = result
           if (result) {
-            this.getMemberList(result.readAccountList, true)
+            this.getMemberList(result.readAccountList, true).catch((error: Error) => {
+              Logger.error('ChatKitUI', 'net ease load read member list failed', error)
+            })
           }
         }
       ).catch((error: Error) => {
@@ -60,9 +62,12 @@ export class ChatReadReceiptViewModel {
     for (let i = 0; i < accountIds.length; i += pageSize) {
       chunks.push(accountIds.slice(i, i + pageSize));
     }
-    //async 请求，防止触发频控
-    chunks.forEach(async (accIds) => {
-      if (this.teamId) {
+    if (!this.teamId) {
+      return
+    }
+    // 分页串行 await：既避免触发频控，也保证 getMemberList 返回时列表已完整
+    for (const accIds of chunks) {
+      try {
         let memberList = await TeamRepo.getTeamMembersByIds(this.teamId,
           V2NIMTeamType.V2NIM_TEAM_TYPE_NORMAL, accIds)
         if (read) {
@@ -70,8 +75,13 @@ export class ChatReadReceiptViewModel {
         } else {
           this.unreadMemberList.push(...memberList)
         }
+      } catch (err) {
+        // 单批失败不吞成空数组：记录并上抛标准 Error，由调用方决定是否重试
+        const error = err as Error
+        Logger.error('ChatKitUI', 'net ease get read receipt members failed |', accIds.length, error.message)
+        throw new Error(`get read receipt members failed: ${error.message}`)
       }
-    })
+    }
   }
 }
 

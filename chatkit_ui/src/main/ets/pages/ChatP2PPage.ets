@@ -5,6 +5,7 @@
  *
  */
 
+import { joinCollapsedMultiLineDraft, rebaseCollapsedAitToBody, resolveCollapsedMultiLineDraft } from '../common/MultiLineDraftUtils'
 import deviceInfo from '@ohos.deviceInfo';
 import {
   adaptiveWindowManager,
@@ -13,7 +14,7 @@ import {
   Logger,
   shouldCloseMouseSelectionOnCollapse,
   TOUCH_MENU_SETTLE_MS
-} from '@nimkit/common';
+, RouteNames } from '@nimkit/common';
 import { ChatUserInfo } from '../model/ChatUserInfo';
 import { NIMMessageInfo } from '../model/NIMMessageInfo';
 import { MessageComponent } from '../view/MessageComponent';
@@ -177,6 +178,8 @@ export struct ChatP2PPage {
   @Local multiLineTitle: string = ''
   @Local multiLineBody: string = ''
   @Local multiLineBodyNodes: RichInputTransferNode[] = []
+  // 换行消息收起时记录的标题：用于把「收起后的草稿」和「手工输入的换行文本」区分开
+  @Local collapsedMultiLineTitle: string = ''
   // 多行输入面板组件实例引用
   multiLineInputViewInstance?: MultiLineInputView = undefined
   @Local operationRect: NERectData = new NERectData()
@@ -260,6 +263,12 @@ export struct ChatP2PPage {
   // 新增：转发弹窗是否打开（用于阻止键盘弹出时自动滚动到底部）
   isForwardDialogOpen: boolean = false;
   private pendingExpandPanelAfterKeyboardHide: boolean = false
+  // 底部功能面板展开时按压消息列表：先只登记待收起，避免立刻改布局打断长按手势
+  private pendingBottomPanelCollapse: boolean = false
+  // 收起底部面板会改变列表高度并上报一次滚动，这次滚动不能关掉刚弹出的长按菜单
+  private suppressScrollCloseForPanelCollapse: boolean = false
+  // 键盘弹出时按压消息列表：同样先只登记待收键盘，避免按下瞬间改布局打断长按手势
+  private pendingKeyboardCollapse: boolean = false
   private singleLineFocusTask: number = -1
   private multiLineFocusTask: number = -1
   private translationFinishedListener: (messageClientId: string) => void = (messageClientId: string) => {
@@ -553,6 +562,10 @@ export struct ChatP2PPage {
     // 判断依据：如果 listScrollStartPosition 为 0 且 listScrollEndPosition >= totalCount - 1，
     // 说明所有消息都在可见范围内，不需要滚动
     const isListFullyVisible = this.listScrollStartPosition === 0 && this.listScrollEndPosition >= totalCount - 1
+    if (isListFullyVisible) {
+      // 内容不满一屏时列表滚不动，上拉回调不会触发，这里主动往前补一页
+      this.chatViewModel.prefetchHistoryIfViewportVisible()
+    }
 
     if (isListFullyVisible && this.newMessageCount > 0) {
       // 所有消息都可见，清除新消息提示
@@ -619,6 +632,31 @@ export struct ChatP2PPage {
   /**
    * 从多行正文 RichEditor 提取纯文本
    */
+  // 窗口软键盘监听：保存引用，页面销毁时必须注销，否则每进一次页面就在窗口级单例上多挂一份
+  private avoidAreaWindow?: window.Window = undefined
+  private readonly avoidAreaListener = (data: window.AvoidAreaOptions): void => {
+    if (data.type == window.AvoidAreaType.TYPE_KEYBOARD) {
+      const nextKeyboardHeight = px2vp(data.area.bottomRect.height);
+      // 键盘收起是长按消息的连带结果，不能顺手把刚弹出的操作菜单一起关掉
+      if (nextKeyboardHeight > 10) {
+        this.showOperationView = false
+      }
+      this.keyboardHeight = nextKeyboardHeight;
+      // 键盘弹出时自动退出 AI 助聊模式
+      if (this.keyboardHeight > 10 && this.inputStyle === InputStyleType.AiHelper) {
+        this.bottomHeight = this.getSingleLineInputHeight()
+        this.expandHeight = 0
+        this.inputStyle = InputStyleType.None
+      }
+      // 如果是定位消息状态，收到键盘展开重新切换最新消息
+      if (this.keyboardHeight > 10 && this.chatViewModel.hasNew) {
+        this.chatViewModel.reloadMessageList()
+      }
+      this.computeScrollHeight()
+      return;
+    }
+  }
+
   aboutToAppear(): void {
     adaptiveWindowManager.state.subscribe(this.adaptiveWindowListener)
     NEEmojiManager.instance.setup();
@@ -626,6 +664,7 @@ export struct ChatP2PPage {
     this.operationMoreDataList = setupMoreOperationData(true, NEAIUserCache.getAIUser(this.chatUserInfo.targetId) !== undefined)
     MessageTranslationService.instance.addTranslationFinishedListener(this.translationFinishedListener)
     window.getLastWindow(getContext(this)).then(currentWindow => {
+      this.avoidAreaWindow = currentWindow
       let property = currentWindow.getWindowProperties();
       // 初始化窗口高度
       let avoidArea = currentWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);
@@ -634,27 +673,10 @@ export struct ChatP2PPage {
       DeviceUtils.windowPXWidth = property.windowRect.width;
       DeviceUtils.windowPXHeight = property.windowRect.height;
       this.scrollHeight =
-        px2vp(property.windowRect.height - avoidArea.bottomRect.height) - this.bottomHeight;
+    px2vp(property.windowRect.height - avoidArea.bottomRect.height) - this.bottomHeight;
       this.defaultInputViewHeight = this.scrollHeight;
       // 监听软键盘的隐藏和显示
-      currentWindow.on('avoidAreaChange', data => {
-        if (data.type == window.AvoidAreaType.TYPE_KEYBOARD) {
-          this.showOperationView = false
-          this.keyboardHeight = px2vp(data.area.bottomRect.height);
-          // 键盘弹出时自动退出 AI 助聊模式
-          if (this.keyboardHeight > 10 && this.inputStyle === InputStyleType.AiHelper) {
-            this.bottomHeight = this.getSingleLineInputHeight()
-            this.expandHeight = 0
-            this.inputStyle = InputStyleType.None
-          }
-          // 如果是定位消息状态，收到键盘展开重新切换最新消息
-          if (this.keyboardHeight > 10 && this.chatViewModel.hasNew) {
-            this.chatViewModel.reloadMessageList()
-          }
-          this.computeScrollHeight()
-          return;
-        }
-      })
+      currentWindow.on('avoidAreaChange', this.avoidAreaListener)
     })
   }
 
@@ -700,6 +722,66 @@ export struct ChatP2PPage {
     return this.showTranslateView && !this.showMultiSelect ? this.translatePanelHeight : 0
   }
 
+  /**
+   * 底部功能面板展开时按压消息列表，先只登记「待收起」。
+   * 若在按下的瞬间就收起面板，列表高度变化会打断正在识别的长按手势，
+   * 表现为面板收起了但长按菜单弹不出来。
+   */
+  private markBottomPanelCollapsePending(): void {
+    this.pendingBottomPanelCollapse = this.inputStyle !== InputStyleType.None
+  }
+
+  /**
+   * 抬手时才真正收起面板，覆盖「面板展开时点一下列表收起」的场景；
+   * 长按命中时由长按回调提前收起。
+   */
+  private collapseBottomPanelIfPending(keepMenuOnScroll: boolean = false): void {
+    if (!this.pendingBottomPanelCollapse) {
+      return
+    }
+    this.pendingBottomPanelCollapse = false
+    this.suppressScrollCloseForPanelCollapse = keepMenuOnScroll
+    this.collapseBottomPanel()
+  }
+
+  /**
+   * 面板收起引起的滚动不算用户滚动：消费掉标记，让刚弹出的长按菜单保持展示。
+   */
+  private consumePanelCollapseScroll(): boolean {
+    if (!this.suppressScrollCloseForPanelCollapse) {
+      return false
+    }
+    this.suppressScrollCloseForPanelCollapse = false
+    return true
+  }
+
+  private markKeyboardCollapsePending(): void {
+    this.pendingKeyboardCollapse = this.keyboardHeight > 0
+  }
+
+  /**
+   * 长按命中或抬手时，把按下时登记的面板收起 / 键盘收起一次性做掉。
+   * protectMenu 为 true 时忽略这次布局变化引起的滚动，避免刚弹出的长按菜单被关掉。
+   */
+  private flushPressLayoutCollapse(protectMenu: boolean): void {
+    this.collapseBottomPanelIfPending(protectMenu)
+    if (!this.pendingKeyboardCollapse) {
+      return
+    }
+    this.pendingKeyboardCollapse = false
+    if (protectMenu) {
+      this.suppressScrollCloseForPanelCollapse = true
+    }
+    this.getUIContext().getFocusController().clearFocus()
+  }
+
+  private collapseBottomPanel(): void {
+    this.bottomHeight = this.getSingleLineInputHeight()
+    this.expandHeight = 0
+    this.inputStyle = InputStyleType.None
+    this.computeScrollHeight()
+  }
+
   private getChatInputContainerHeight(): number {
     if (this.showTranslateView && !this.showMultiSelect) {
       return this.bottomHeight + this.translatePanelHeight
@@ -719,17 +801,25 @@ export struct ChatP2PPage {
     return this.expandHeight
   }
 
+  /**
+   * 换行消息收起后在单行编辑器里是「标题\n正文」；发送时它仍是普通文本消息（历史行为，保持不变）。
+   * 翻译只取正文，标题原样保留。
+   */
   private getTranslateInputText(): string {
     if (this.inputStyle === InputStyleType.Multiline) {
       return this.multiLineInputViewInstance?.getMultiLineBodyText() ?? this.multiLineBody
     }
-    return this.getMessageText()
+    const draft = resolveCollapsedMultiLineDraft(this.getMessageText(), this.collapsedMultiLineTitle)
+    return draft.body
   }
 
   private syncTranslateInputText() {
     this.translateInputText = this.getTranslateInputText()
   }
 
+  /**
+   * 翻译结果只替换正文，标题按原样拼回，保留「标题 + 正文」的形态。
+   */
   private setTranslateInputText(text: string) {
     if (this.inputStyle === InputStyleType.Multiline) {
       this.multiLineInputViewInstance?.setBodyText(text)
@@ -738,11 +828,13 @@ export struct ChatP2PPage {
       this.aitManager.cleanAit()
       return
     }
+    const draft = resolveCollapsedMultiLineDraft(this.getMessageText(), this.collapsedMultiLineTitle)
+    const nextText = draft.isDraft ? joinCollapsedMultiLineDraft(draft.title, text) : text
     this.controller.deleteSpans()
     this.builderSpans.splice(0, this.builderSpans.length)
     this.aitManager.cleanAit()
-    if (text.length > 0) {
-      this.controller.addTextSpan(text, { offset: 0 })
+    if (nextText.length > 0) {
+      this.controller.addTextSpan(nextText, { offset: 0 })
     }
   }
 
@@ -1155,6 +1247,8 @@ export struct ChatP2PPage {
     if (this.showMultiSelect || msg?.isRevokeMsg || msg?.isAIStreamInProgress()) {
       return
     }
+    // 长按已识别成功，此时再收起底部面板：菜单位置按收起后的输入区计算，也不会再打断手势
+    this.flushPressLayoutCollapse(true)
     this.selectionInputIsMouse = this.isMouseSource(event, trigger)
     this.selectionOpenedByLongPress = this.selectionInputIsMouse &&
       trigger === ContextActionTrigger.TOUCH_LONG_PRESS
@@ -1176,6 +1270,7 @@ export struct ChatP2PPage {
     if (!msg) {
       return
     }
+    this.flushPressLayoutCollapse(true)
     this.selectionInputIsMouse = this.isMouseSource(event, trigger)
     this.selectionOpenedByLongPress = this.selectionInputIsMouse &&
       trigger === ContextActionTrigger.TOUCH_LONG_PRESS
@@ -1580,13 +1675,13 @@ export struct ChatP2PPage {
                         const senderId = msg.getDisplaySenderId()
                         if (senderId == ChatKitClient.getLoginUserId()) {
                           this.pathStack.pushPath({
-                            name: 'MineInfoPage'
+                            name: RouteNames.MINE_INFO_PAGE
                           })
                         } else {
                           if (senderId && NEAIUserCache.getAIUser(senderId)) {
-                            this.pathStack.pushPath({ name: 'AIPersonInfoPage', param: senderId })
+                            this.pathStack.pushPath({ name: RouteNames.AI_PERSON_INFO_PAGE, param: senderId })
                           } else {
-                            this.pathStack.pushPath({ name: 'PersonInfoPage', param: senderId })
+                            this.pathStack.pushPath({ name: RouteNames.PERSON_INFO_PAGE, param: senderId })
                           }
                         }
                       }
@@ -1761,12 +1856,15 @@ export struct ChatP2PPage {
           })
           .height(this.scrollHeight - this.bottomMargin - this.tipBannerHeight)
           .onScrollStart(() => {
-            this.showOperationView = false
-            this.closeAISearchSelection()
+            if (!this.consumePanelCollapseScroll()) {
+              this.showOperationView = false
+              this.closeAISearchSelection()
+            }
             this.clearPendingAIHelperMediaRestore()
           })
           .onTouch((event) => {
             if (event.type == TouchType.Down) {
+              this.suppressScrollCloseForPanelCollapse = false
               // 与 10.9.60 一致：触屏点菜单外即关闭菜单并收起选区；
               // 只保留菜单刚弹出 200ms 内的保护，避免系统调整选区时的抖动把菜单自己关掉。
               if (this.showOperationView && Date.now() - this.operationMenuOpenedAt < TOUCH_MENU_SETTLE_MS) {
@@ -1775,17 +1873,18 @@ export struct ChatP2PPage {
               this.markAIHelperHiddenByMessageListTouch()
               this.showOperationView = false
               this.closeAISearchSelection()
-              this.getUIContext().getFocusController().clearFocus();
+              // 收起键盘同样会改变列表高度并打断长按，改到长按命中或抬手后再收
+              this.markKeyboardCollapsePending()
               // 多行模式下点击消息列表不切换模式，只收起键盘
               if (this.inputStyle === InputStyleType.Multiline) {
                 return
               }
               // 非多行模式：收起 emoji/more/record/aiHelper 面板
               this.pendingExpandPanelAfterKeyboardHide = false
-              this.bottomHeight = this.getSingleLineInputHeight()
-              this.expandHeight = 0;
-              this.inputStyle = InputStyleType.None
-              this.computeScrollHeight()
+              // 不在这里立即收起：布局变化会打断长按，改到抬手或长按命中后再收
+              this.markBottomPanelCollapsePending()
+            } else if (event.type == TouchType.Up || event.type == TouchType.Cancel) {
+              this.flushPressLayoutCollapse(this.showOperationView)
             }
           })
 
@@ -1924,14 +2023,41 @@ export struct ChatP2PPage {
               },
               onSendTextMessage: () => {
                 this.showOperationView = false
+                const draft = resolveCollapsedMultiLineDraft(this.getMessageText(), this.collapsedMultiLineTitle)
+                if (draft.isDraft) {
+                  // 收起后的换行消息草稿按换行消息发送；手工输入的换行文本仍走普通文本
+                  // @ 文案自带结尾空格，带 @ 时不能再 trim，否则 serverExtension 与正文错位
+                  const draftBody = this.aitManager.getAitModel() === undefined ? draft.body.trimEnd() : draft.body
+                  if (draftBody.length <= 0) {
+                    NECommonUtils.showToast($r('app.string.null_message_not_support'))
+                    return
+                  }
+                  // 收起后的草稿 @ 坐标含「标题+换行」前缀，发送前平移到正文内
+                  rebaseCollapsedAitToBody(this.aitManager, draft.title)
+                  this.chatViewModel.sendMultiLineMessage(draft.title, draftBody, this.replyMsg,
+                    this.aitManager.aitModel, this.getAitPushList(), this.getFirstAitAIUserAccount())
+                    .then((sent: boolean) => {
+                      if (!sent) {
+                        NECommonUtils.showToast($r('app.string.chat_message_send_blocked'))
+                        return
+                      }
+                      this.clearInput(true)
+                    })
+                  return
+                }
                 let text = this.getMessageText().trimEnd()
                 if (text.length <= 0) {
                   NECommonUtils.showToast($r('app.string.null_message_not_support'))
                   return
                 }
                 this.chatViewModel.sendTextMessage(text, this.replyMsg, this.aitManager.aitModel,
-                  this.getAitPushList(), this.getFirstAitAIUserAccount())
-                this.clearInput(true)
+                  this.getAitPushList(), this.getFirstAitAIUserAccount()).then((sent: boolean) => {
+                  if (!sent) {
+                    NECommonUtils.showToast($r('app.string.chat_message_send_blocked'))
+                    return
+                  }
+                  this.clearInput(true)
+                })
                 this.aitManager.cleanAit()
                 this.builderSpans.splice(0, this.builderSpans.length)
                 this.resetAITranslateView()
@@ -1940,8 +2066,13 @@ export struct ChatP2PPage {
               onSendMultiLineMessage: (title: string, body: string) => {
                 this.showOperationView = false
                 this.chatViewModel.sendMultiLineMessage(title, body, this.replyMsg, this.aitManager.aitModel,
-                  this.getAitPushList(), this.getFirstAitAIUserAccount())
-                this.clearInput(true)
+                  this.getAitPushList(), this.getFirstAitAIUserAccount()).then((sent: boolean) => {
+                  if (!sent) {
+                    NECommonUtils.showToast($r('app.string.chat_message_send_blocked'))
+                    return
+                  }
+                  this.clearInput(true)
+                })
                 this.aitManager.cleanAit()
                 this.builderSpans.splice(0, this.builderSpans.length)
                 // 发送后滚动到最新消息
@@ -1961,6 +2092,7 @@ export struct ChatP2PPage {
                 this.showOperationView = false
                 this.hideAIHelperPanel()
                 if (isMultiline) {
+                  this.collapsedMultiLineTitle = ''
                   this.inputStyle = InputStyleType.Multiline
                   // 多行模式：隐藏单行输入框，使用 expandHeight 显示多行面板
                   this.bottomHeight = 0
@@ -1975,6 +2107,7 @@ export struct ChatP2PPage {
                   this.multiLineBodyNodes = transferBodyNodes ?? []
                   this.scrollToNewMessage()
                 } else {
+                  this.collapsedMultiLineTitle = transferTitle ?? ''
                   this.inputStyle = InputStyleType.None
                   this.bottomHeight = this.getSingleLineInputHeight()
                   this.expandHeight = 0
@@ -2177,8 +2310,13 @@ export struct ChatP2PPage {
                     return
                   }
                   this.chatViewModel.sendTextMessage(text, this.replyMsg, this.aitManager.aitModel,
-                    this.getAitPushList(), this.getFirstAitAIUserAccount())
-                  this.clearInput(true)
+                    this.getAitPushList(), this.getFirstAitAIUserAccount()).then((sent: boolean) => {
+                    if (!sent) {
+                      NECommonUtils.showToast($r('app.string.chat_message_send_blocked'))
+                      return
+                    }
+                    this.clearInput(true)
+                  })
                   this.aitManager.cleanAit()
                   this.builderSpans.splice(0, this.builderSpans.length)
                   this.resetAITranslateView()
@@ -2267,30 +2405,35 @@ export struct ChatP2PPage {
                 },
                 onSendMultiLineMessage: (title: string, body: string) => {
                   // 发送消息
-                  if (title.length > 0) {
-                    this.chatViewModel.sendMultiLineMessage(title, body, this.replyMsg, this.aitManager.aitModel,
+                  const replyMsgBeforeSend: NIMMessageInfo | undefined = this.replyMsg
+                  const sending: Promise<boolean> = title.length > 0
+                    ? this.chatViewModel.sendMultiLineMessage(title, body, this.replyMsg, this.aitManager.aitModel,
                       this.getAitPushList(), this.getFirstAitAIUserAccount())
-                  } else {
-                    this.chatViewModel.sendTextMessage(body, this.replyMsg, this.aitManager.aitModel,
+                    : this.chatViewModel.sendTextMessage(body, this.replyMsg, this.aitManager.aitModel,
                       this.getAitPushList(), this.getFirstAitAIUserAccount())
-                  }
-                  this.aitManager.cleanAit()
-                  // 清空缓存
-                  this.multiLineTitle = ''
-                  this.multiLineBody = ''
-                  this.multiLineBodyNodes = []
-                  this.resetAITranslateView()
-                  // 清除回复消息（但保持多行模式和键盘状态）
-                  if (this.replyMsg) {
-                    this.replyMsg = undefined
-                    // 恢复到无回复时的高度（保持多行模式和键盘）
-                    this.expandHeight = 150
-                    this.computeScrollHeight()
-                  }
-                  this.scrollToNewMessage()
+                  // 引用栏和标题+正文一样，发送后立即清掉：断网时发送要等协议超时（约 15 秒），不能跟着卡住
+                  this.setMultiLineReply(undefined)
+                  sending.then((sent: boolean) => {
+                    if (!sent) {
+                      NECommonUtils.showToast($r('app.string.chat_message_send_blocked'))
+                      // 多行面板在回调后会自行清空，拦截时把用户内容放回去
+                      this.multiLineInputViewInstance?.setContent(title, body)
+                      // 拦截时引用栏也放回
+                      this.setMultiLineReply(replyMsgBeforeSend)
+                      return
+                    }
+                    this.aitManager.cleanAit()
+                    // 清空缓存
+                    this.multiLineTitle = ''
+                    this.multiLineBody = ''
+                    this.multiLineBodyNodes = []
+                    this.resetAITranslateView()
+                    this.scrollToNewMessage()
+                  })
                 },
                 onCollapseClick: (title: string, bodyText: string, bodyNodes: RichInputTransferNode[]) => {
                   // 收起按钮点击
+                  this.collapsedMultiLineTitle = title
                   this.multiLineTitle = ''
                   this.multiLineBody = ''
                   this.multiLineBodyNodes = []
@@ -2478,7 +2621,7 @@ export struct ChatP2PPage {
                   }
                   this.forwardType = $r('app.string.chat_operation_forward')
                   this.pathStack.pushPath({
-                    name: 'ConversationSelectPage',
+                    name: RouteNames.CONVERSATION_SELECT_PAGE,
                     param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
                   })
                 } else if (item.operationType == MessageOperationType.Collection) {
@@ -2784,10 +2927,18 @@ export struct ChatP2PPage {
     this.aiHelperLoading = false
   }
 
+  // 多行面板的引用栏：发送后立即清掉（断网时发送要等协议超时，不能跟着卡住），拦截时再放回
+  private setMultiLineReply(replyMsg: NIMMessageInfo | undefined): void {
+    this.replyMsg = replyMsg
+    this.expandHeight = 150
+    this.computeScrollHeight()
+  }
+
   clearInput(clearInput?: boolean) {
     if (clearInput) {
       this.controller.deleteSpans()
     }
+    this.collapsedMultiLineTitle = ''
     this.replyMsg = undefined
     this.bottomHeight = this.inputStyle === InputStyleType.AiHelper ? this.getAIHelperInputHeight() :
       this.getSingleLineInputHeight()
@@ -2854,7 +3005,7 @@ export struct ChatP2PPage {
           }
           if (this.chatViewModel.getSelectMessageSize() > 0) {
             this.pathStack.pushPath({
-              name: 'ConversationSelectPage',
+              name: RouteNames.CONVERSATION_SELECT_PAGE,
               param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
             })
           }
@@ -2862,7 +3013,7 @@ export struct ChatP2PPage {
       } else {
         if (this.chatViewModel.getSelectMessageSize() > 0) {
           this.pathStack.pushPath({
-            name: 'ConversationSelectPage',
+            name: RouteNames.CONVERSATION_SELECT_PAGE,
             param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
           })
         }
@@ -2946,7 +3097,7 @@ export struct ChatP2PPage {
           }
           if (this.chatViewModel.getSelectMessageSize() > 0) {
             this.pathStack.pushPath({
-              name: 'ConversationSelectPage',
+              name: RouteNames.CONVERSATION_SELECT_PAGE,
               param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
             })
           }
@@ -2954,7 +3105,7 @@ export struct ChatP2PPage {
       } else {
         if (this.chatViewModel.getSelectMessageSize() > 0) {
           this.pathStack.pushPath({
-            name: 'ConversationSelectPage',
+            name: RouteNames.CONVERSATION_SELECT_PAGE,
             param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
           })
         }
@@ -3011,7 +3162,7 @@ export struct ChatP2PPage {
             let data = CustomMessageUtils.dataOfCustomMessage(attachment)
             if (data as MergedMessageAttachment) {
               this.pathStack.pushPath({
-                name: 'MergeMessageDetailPage',
+                name: RouteNames.MERGE_MESSAGE_DETAIL_PAGE,
                 param: data as MergedMessageAttachment
               })
             }
@@ -3102,7 +3253,7 @@ export struct ChatP2PPage {
       }
     } else {
       pathStack.pushPath({
-        name: 'UserSettingPage',
+        name: RouteNames.USER_SETTING_PAGE,
         param: this.chatViewModel.conversationId
       })
     }
@@ -3156,12 +3307,16 @@ export struct ChatP2PPage {
   }
 
   aboutToDisappear(): void {
+    this.avoidAreaWindow?.off('avoidAreaChange', this.avoidAreaListener)
+    this.avoidAreaWindow = undefined
     adaptiveWindowManager.state.unsubscribe(this.adaptiveWindowListener)
     MessageTranslationService.instance.removeTranslationFinishedListener(this.translationFinishedListener)
     this.chatViewModel.clearUnreadCount()
     this.chatViewModel.onOperateMessageInvalid = undefined
     this.chatViewModel.onDestroy()
-    AudioPlayerManager.instance.stopPlayAll()
+    AudioPlayerManager.instance.dispose().catch((error: Error) => {
+      Logger.error('ChatKitUI', 'net ease dispose audio player failed', error)
+    })
     this.resetAIHelperCache()
     
     // 清空多行输入框状态和内容（退出聊天页面时）

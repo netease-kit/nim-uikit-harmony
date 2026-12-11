@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { ErrorUtils, NEUserWithFriend, PersonSelectParam } from '@nimkit/chatkit';
 import { AvatarColorUntil, AvatarItem, CommonAvatar, NavigationBackBuilder } from '@nimkit/common';
 import { BlocklistViewModel } from '../viewmodel/BlocklistViewModel';
@@ -122,7 +122,7 @@ export struct BlockListPage {
   // 【➕】按钮点击事件
   onAddClick = () => {
     this.pathStack.pushPath({
-      name: 'PersonSelectPage',
+      name: RouteNames.PERSON_SELECT_PAGE,
       param: new PersonSelectParam(this.onClickSureButton, [], 10)
     })
   }

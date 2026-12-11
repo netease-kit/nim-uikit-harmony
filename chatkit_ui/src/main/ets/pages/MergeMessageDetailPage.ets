@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { NIMMessageInfo } from '../model/NIMMessageInfo';
 import { MergeDetailMessageComponent } from '../view/MessageComponent';
 import { NEEmojiManager } from '../manager/NEEmojiManager';
@@ -156,7 +156,7 @@ export struct MergeMessageDetailPage {
                             let data = CustomMessageUtils.dataOfCustomMessage(attachment)
                             if (data as MergedMessageAttachment) {
                               this.pathStack.pushPath({
-                                name: 'MergeMessageDetailPage',
+                                name: RouteNames.MERGE_MESSAGE_DETAIL_PAGE,
                                 param: data as MergedMessageAttachment
                               })
                             }

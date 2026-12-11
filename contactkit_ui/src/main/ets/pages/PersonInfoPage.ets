@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   ChatKitClient,
   ContactRepo,
@@ -30,7 +30,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 
 /// 删除好友底部悬浮弹窗
 @CustomDialog
@@ -674,7 +674,7 @@ export struct PersonInfoPage {
       this.pathStack.popToName('ChatP2PPage')
       this.pathStack.popToName('ChatTeamPage')
       this.pathStack.replacePath({
-        name: 'ChatBotSubSessionListPage',
+        name: RouteNames.CHAT_BOT_SUB_SESSION_LIST_PAGE,
         param: [conversationId, accountId, displayName]
       })
       return
@@ -691,7 +691,7 @@ export struct PersonInfoPage {
     this.pathStack.popToName('ChatP2PPage')
     this.pathStack.popToName('ChatTeamPage')
     this.pathStack.replacePath({
-      name: 'ChatP2PPage',
+      name: RouteNames.CHAT_P2_P_PAGE,
       param: conversationId
     })
   }

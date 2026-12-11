@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import {
   AvatarColorUntil,
   AvatarItem,
@@ -94,7 +94,7 @@ export struct AIUsersPage {
                 }
                 .onClick(() => {
                   this.pathStack.pushPath({
-                    name: 'AIPersonInfoPage',
+                    name: RouteNames.AI_PERSON_INFO_PAGE,
                     param: item.userInfo?.user?.accountId
                   })
                 })
@@ -117,7 +117,7 @@ export struct AIUsersPage {
                 }
                 .onClick(() => {
                   this.pathStack.pushPath({
-                    name: 'AIPersonInfoPage',
+                    name: RouteNames.AI_PERSON_INFO_PAGE,
                     param: item.user?.accountId
                   })
                 })

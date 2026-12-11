@@ -238,9 +238,10 @@ export class ConversationRepo {
     return ChatKitClient.nim.conversationService?.subscribeUnreadCountByFilter(filter)
   }
 
-  static safeSubscribeUnreadCountByFilter(filter: V2NIMConversationFilter): boolean {
+  static async safeSubscribeUnreadCountByFilter(filter: V2NIMConversationFilter): Promise<boolean> {
     try {
-      ConversationRepo.subscribeUnreadCountByFilter(filter)
+      // 必须 await：subscribe 是异步接口，同步 try/catch 捕捉不到 reject
+      await ConversationRepo.subscribeUnreadCountByFilter(filter)
       return true
     } catch (e) {
       ChatKitClient.logger?.error(TAG, 'safeSubscribeUnreadCountByFilter', `${e}`)

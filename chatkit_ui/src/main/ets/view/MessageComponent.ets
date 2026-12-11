@@ -30,6 +30,10 @@ import {
 
 /** 多选勾选框距行首的左边距，收发两侧必须共用同一数值，否则勾选框会左右错位 */
 const MULTI_SELECT_CHECKBOX_INSET: number = 16;
+// 多选态勾选框尺寸（对齐 iOS 的 18x18）
+const MULTI_SELECT_CHECKBOX_SIZE: number = 18;
+// 多选态接收方右侧预留：勾选框占掉的这一列，避免他人消息气泡顶到本人头像所在列之外
+const MULTI_SELECT_CONTENT_RIGHT_RESERVE: number = MULTI_SELECT_CHECKBOX_SIZE + MULTI_SELECT_CHECKBOX_INSET;
 
 function openMessageContextAction(event: MouseEvent, message: NIMMessageInfo | undefined,
   onMessageClick: MessageItemClick | undefined): void {
@@ -151,6 +155,23 @@ function PinMessageTipBuilder(message: NIMMessageInfo | undefined, chatUserInfo:
 // 发送消息组件
 @ComponentV2
 export struct SenderMessageComponent {
+
+  /**
+   * 回执圆环显示值：至少 1 人已读时保证最小 30° 弧度，避免 4/134 这类比例肉眼不可见。
+   * 只影响显示，不改动真实 readCount / unReadCount。
+   */
+  private getReceiptProgressValue(message: NIMMessageInfo | undefined): number {
+    if (!message) {
+      return 0
+    }
+    const readCount = message.readCount
+    const total = readCount + message.unReadCount
+    if (readCount <= 0 || total <= 0) {
+      return readCount
+    }
+    return Math.max(readCount, Math.ceil(total / 12))
+  }
+
   AlignLeft: Record<string, Record<string, string | VerticalAlign | HorizontalAlign>> = {
     'top': { 'anchor': '__container__', 'align': VerticalAlign.Top },
     'left': { 'anchor': '__container__', 'align': HorizontalAlign.Start }
@@ -281,19 +302,19 @@ export struct SenderMessageComponent {
               if (!this.message.canOperateInMultiSelect()) {
                 Text()
                   .margin({
-                    top: (this.message?.getMessageHeight(this.getUIContext()) - 20) / 2,
+                    top: (this.message?.getMessageHeight(this.getUIContext()) - MULTI_SELECT_CHECKBOX_SIZE) / 2,
                     left: MULTI_SELECT_CHECKBOX_INSET
                   })
-                  .height('20')
-                  .width('20')
+                  .height(MULTI_SELECT_CHECKBOX_SIZE)
+                  .width(MULTI_SELECT_CHECKBOX_SIZE)
               } else {
                 Toggle({ type: ToggleType.Checkbox, isOn: this.message.isSelectedMsg })
                   .margin({
-                    top: (this.message?.getMessageHeight(this.getUIContext()) - 20) / 2,
+                    top: (this.message?.getMessageHeight(this.getUIContext()) - MULTI_SELECT_CHECKBOX_SIZE) / 2,
                     left: MULTI_SELECT_CHECKBOX_INSET
                   })
-                  .height('20')
-                  .width('20')
+                  .height(MULTI_SELECT_CHECKBOX_SIZE)
+                  .width(MULTI_SELECT_CHECKBOX_SIZE)
                   .onChange((value: boolean) => {
                     this.onMessageClick?.onMultiSelect?.(value, this.message)
                     this.radioOn = value;
@@ -382,7 +403,7 @@ export struct SenderMessageComponent {
                         Stack({}) {
                           Circle({ width: 15, height: 15 }).fill($r('app.color.color_chat_send'))
                           Progress({
-                            value: this.message.readCount,
+                            value: this.getReceiptProgressValue(this.message),
                             total: (this.message.readCount + this.message.unReadCount),
                             type: ProgressType.Eclipse
                           })
@@ -658,19 +679,19 @@ export struct ReceiveMessageComponent {
             if (!this.message.canOperateInMultiSelect()) {
               Text()
                 .margin({
-                  top: (this.message?.getMessageHeight(this.getUIContext()) - 20) / 2,
+                  top: (this.message?.getMessageHeight(this.getUIContext()) - MULTI_SELECT_CHECKBOX_SIZE) / 2,
                   left: MULTI_SELECT_CHECKBOX_INSET
                 })
-                .height('20')
-                .width('20')
+                .height(MULTI_SELECT_CHECKBOX_SIZE)
+                .width(MULTI_SELECT_CHECKBOX_SIZE)
             } else {
               Toggle({ type: ToggleType.Checkbox, isOn: this.message.isSelectedMsg })
                 .margin({
-                  top: (this.message?.getMessageHeight(this.getUIContext()) - 20) / 2,
+                  top: (this.message?.getMessageHeight(this.getUIContext()) - MULTI_SELECT_CHECKBOX_SIZE) / 2,
                   left: MULTI_SELECT_CHECKBOX_INSET
                 })
-                .height('20')
-                .width('20')
+                .height(MULTI_SELECT_CHECKBOX_SIZE)
+                .width(MULTI_SELECT_CHECKBOX_SIZE)
                 .onChange((value: boolean) => {
                   this.onMessageClick?.onMultiSelect?.(value, this.message)
                   // this.radioOn = value;
@@ -793,7 +814,12 @@ export struct ReceiveMessageComponent {
             if (IMKitConfigCenter.enablePin && this.message?.isPinMsg) {
               PinMessageTipBuilder(this.message, this.chatUserInfo)
             }
-          }.alignItems(HorizontalAlign.Start).margin({ left: 8, top: 6 }).width('68%')
+          }
+          .alignItems(HorizontalAlign.Start)
+          .margin({ left: 8, top: 6 })
+          .width('68%')
+          // 多选态左侧多出勾选框这一列，内容列相应让出等宽，避免他人消息气泡越过本人消息的头像列
+          .padding({ right: this.showRadio ? MULTI_SELECT_CONTENT_RIGHT_RESERVE : 0 })
 
           // 多选模式下的覆盖层 - 使用 TapGesture 只拦截点击，允许滑动穿透
           if (this.showRadio && this.message.canOperateInMultiSelect()) {

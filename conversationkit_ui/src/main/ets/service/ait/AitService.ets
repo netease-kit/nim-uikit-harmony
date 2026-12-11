@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -118,8 +119,10 @@ export class AitServer {
   onReceiveFun = (messages: V2NIMMessage[]) => {
     let myAccId = ChatKitClient.getLoginUserId()
     messages.forEach(msg => {
+      const isTeamConversation = msg.conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_TEAM ||
+        msg.conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_SUPER_TEAM
       if (!msg.isSelf
-        && msg.conversationType === V2NIMConversationType.V2NIM_CONVERSATION_TYPE_TEAM
+        && isTeamConversation
         && msg.conversationId != this._currentSessionId) {
         if (msg.serverExtension) {
           ChatKitClient.logger?.debug(`AitService`, `onReceiveFun  text = ${msg.text} id = ${msg.messageClientId}`)
@@ -156,6 +159,9 @@ export class AitServer {
    * @param aitSession
    */
   sendAitChange(aitSession: AitSession) {
+    if (!FeatureFlags.ait) {
+      return
+    }
     getContext().eventHub.emit(AitSessionChangeEvent, aitSession)
   }
 

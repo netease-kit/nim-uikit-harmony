@@ -1,8 +1,8 @@
 {
   "string": [
     {
-      "name": "bot_scan_invalid_qr",
-      "value": "Unrecognized QR code"
+      "name": "bot_scan_failed_retry",
+      "value": "Scan failed, please try again"
     },
     {
       "name": "bot_qr_expired_title",

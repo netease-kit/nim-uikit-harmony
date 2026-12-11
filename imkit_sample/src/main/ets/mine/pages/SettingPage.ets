@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -10,6 +11,7 @@ import {
   DoubleAlertDialog,
   NavigationBackBuilder,
   NECommonUtils,
+  RouteNames,
   ViewItemBuilder,
   ViewItemSwitch
 } from '@nimkit/common';
@@ -102,6 +104,8 @@ export struct SettingPage {
       await ChatKitClient.nim.loginService.logout()
       ConversationRepo.removeAllConversationListener()
       LocalConversationRepo.removeAllConversationListener()
+      // 先清当前会话通知出口，再销毁，避免 @ 提醒缓存与本地会话 SDK 停在旧值
+      ChatKitClient.setCurrentConversationId('')
       ChatKitClient.onDestroy()
     } catch (err) {
       console.error(err)
@@ -139,7 +143,7 @@ export struct SettingPage {
             .height(48)
             .backgroundColor(Color.White)
             .onClick(() => {
-              this.pathStack.pushPath({ name: 'NotifySettingPage' })
+              this.pathStack.pushPath({ name: RouteNames.NOTIFY_SETTING_PAGE })
             })
 
             ListItem() {
@@ -154,7 +158,7 @@ export struct SettingPage {
             .height(48)
             .backgroundColor(Color.White)
             .onClick(() => {
-              this.pathStack.pushPath({ name: 'GlobalConfigPage' })
+              this.pathStack.pushPath({ name: RouteNames.GLOBAL_CONFIG_PAGE })
             })
 
             ListItem() {
@@ -169,23 +173,25 @@ export struct SettingPage {
             .height(48)
             .backgroundColor(Color.White)
             .onClick(() => {
-              this.pathStack.pushPath({ name: 'PushConfigPage' })
+              this.pathStack.pushPath({ name: RouteNames.PUSH_CONFIG_PAGE })
             })
 
-            ListItem() {
-              ViewItemBuilder({
-                title: $r('app.string.mine_setting_translation'),
-                itemHeight: 48,
-                routerUrl: 'TranslationSettingPage',
-                rightIcon: $r('app.media.arrow_right')
+            if (FeatureFlags.translate) {
+              ListItem() {
+                ViewItemBuilder({
+                  title: $r('app.string.mine_setting_translation'),
+                  itemHeight: 48,
+                  routerUrl: 'TranslationSettingPage',
+                  rightIcon: $r('app.media.arrow_right')
+                })
+              }
+              .width('100%')
+              .height(48)
+              .backgroundColor(Color.White)
+              .onClick(() => {
+                this.pathStack.pushPath({ name: RouteNames.TRANSLATION_SETTING_PAGE })
               })
             }
-            .width('100%')
-            .height(48)
-            .backgroundColor(Color.White)
-            .onClick(() => {
-              this.pathStack.pushPath({ name: 'TranslationSettingPage' })
-            })
 
             ListItem() {
               ViewItemBuilder({
@@ -199,7 +205,7 @@ export struct SettingPage {
             .height(48)
             .backgroundColor(Color.White)
             .onClick(() => {
-              this.pathStack.pushPath({ name: 'AppLanguagePage' })
+              this.pathStack.pushPath({ name: RouteNames.APP_LANGUAGE_PAGE })
             })
           }
           .borderRadius(8)

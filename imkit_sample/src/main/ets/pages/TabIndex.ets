@@ -84,6 +84,10 @@ struct TabIndex {
     new TabBarItem($r('app.string.tab_mine'), 2, $r('app.media.tab_mine'), $r('app.media.tab_mine_light'))
   ];
   @Local useLocalConversation: boolean = IMKitConfigCenter.enableLocalConversation;
+  // 切到通讯录后，页面构建完成前先用骨架盖住，避免白屏
+  @Local contactTabPending: boolean = false;
+  // 通讯录页在首帧后再挂载，既不拖慢启动，又让它提前 build 好
+  @Local contactMounted: boolean = false;
   private readonly adaptiveWindowListener = (snapshot: AdaptiveWindowSnapshot): void => {
     this.windowSnapshot = snapshot
     ensureAdaptiveDetailPlaceholder(this.conversationNavigationStack, this.isSplitMode(),
@@ -101,6 +105,19 @@ struct TabIndex {
    * 加载通讯录验证消息未读数（好友申请 + 群验证）
    * 用例 247：通讯录验证消息未读数为群聊和好友的总和
    */
+  /** 预热通讯录好友缓存（后台执行，不阻塞首屏） */
+  private preloadContactCache(): void {
+    const cache = NEFriendUserCache.getInstance()
+    if (!cache.isEmpty() && cache.hasLoadedFriendList()) {
+      return
+    }
+    ContactRepo.getBlockList().then(() => {
+      return ContactRepo.getFriendList()
+    }).catch((err: BusinessError) => {
+      console.info(`TabIndex: preload contact cache failed ${err}`)
+    })
+  }
+
   loadUnreadApplication = async () => {
     try {
       const friendUnread = await ContactRepo.getAddApplicationUnreadCount()
@@ -228,6 +245,11 @@ struct TabIndex {
     this.logPerf('tab.appear.start', `local=${this.useLocalConversation}`)
     this.refreshMineAvatarPreloadUrl()
     this.preloadMineTab()
+    // 首帧后预热通讯录好友缓存：避免点「通讯录」时再做一次 SDK 取数与拼音首字母计算
+    setTimeout((): void => {
+      this.contactMounted = true
+      this.preloadContactCache()
+    }, 0)
     ChatKitClient.nim.userService?.off('onUserProfileChanged', this.onMineUserProfileChanged)
     ChatKitClient.nim.userService?.on('onUserProfileChanged', this.onMineUserProfileChanged)
     this.registerConversationDeletedListener()
@@ -303,6 +325,9 @@ struct TabIndex {
 
             } else if (index == 1) {
               ContactPage({
+                onContactReady: (): void => {
+                  this.contactTabPending = false
+                },
                 pathStack: this.pathStack,
                 onUnreadApplicationChange: this.onUnreadApplicationChange,
                 onOpenDetail: this.openPrimaryDetailPage
@@ -440,25 +465,46 @@ struct TabIndex {
           .width('100%')
           .height('100%')
         } else {
-        Tabs({ barPosition: this.isVerticalTabs() ? BarPosition.Start : BarPosition.End, index: this.currentIndex }) {
-          ForEach(this.tabs, (item: TabBarItem) => {
-            TabContent() {
-              this.tabPageByIndex(item.targetIndex)
-            }
-            .tabBar(this.TabBarBuilder(item))
-          })
+        // 手机布局：三个页面常驻，只切换可见性，避免 Tabs 懒创建导致切通讯录时白屏
+        Column() {
+          Stack() {
+            ForEach(this.tabs, (item: TabBarItem) => {
+              Column() {
+                if (item.targetIndex !== 1 || this.contactMounted) {
+                  this.tabPageByIndex(item.targetIndex)
+                } else {
+                  ContactSkeletonContent()
+                }
+              }
+              .width('100%')
+              .height('100%')
+              .visibility(this.currentIndex === item.targetIndex ? Visibility.Visible : Visibility.None)
+            }, (item: TabBarItem) => `tab_${item.targetIndex}`)
+          }
+          .width('100%')
+          .layoutWeight(1)
+
+          Row() {
+            ForEach(this.tabs, (item: TabBarItem) => {
+              Column() {
+                this.TabBarBuilder(item)
+              }
+              .layoutWeight(1)
+              .height(60)
+              .justifyContent(FlexAlign.Center)
+              .onClick(() => {
+                this.selectTab(item.targetIndex)
+              })
+            }, (item: TabBarItem) => `bottom_${item.targetIndex}`)
+          }
+          .width('100%')
+          // 高度加上底部手势安全区，并把底色铺进去，避免露出白条（原 Tabs 的 barBackgroundColor 行为）
+          .height(60 + this.windowSnapshot.avoidAreas.bottomVp)
+          .padding({ bottom: this.windowSnapshot.avoidAreas.bottomVp })
+          .backgroundColor('#F6F8FA')
         }
-        .barHeight(this.isVerticalTabs() ? '100%' : 60)
-        .barWidth(this.isVerticalTabs() ? 72 : '100%')
-        .vertical(this.isVerticalTabs())
-        .backgroundColor(this.isVerticalTabs() ? Color.White : '#F6F8FA')
-        .barBackgroundColor('#F6F8FA')
-        .barPosition(this.isVerticalTabs() ? BarPosition.Start : BarPosition.End)
-        .barMode(this.isVerticalTabs() ? BarMode.Scrollable : BarMode.Fixed)
-        .onChange((index: number) => {
-          this.selectTab(index)
-        })
-        .scrollable(false)
+        .width('100%')
+        .height('100%')
         }
 
         this.MineAvatarPreloadBuilder()
@@ -470,7 +516,8 @@ struct TabIndex {
       // 否则内容区会撑高、把底部 Tab 栏压矮
       .height(this.isVerticalTabs() ? this.resolvePrimaryPaneHeightVp() : '100%')
     }
-    .backgroundColor(Color.Transparent)
+    // 手机布局下把手势安全区底色也铺成 tab 栏颜色，避免底部露出白条（分栏保持透明）
+    .backgroundColor(this.isVerticalTabs() ? Color.Transparent : '#F6F8FA')
     .mode(this.resolveNavigationMode())
     .navBarWidth(this.resolveNavBarWidth())
     .hideTitleBar(true)
@@ -671,4 +718,39 @@ struct TabIndex {
       decision.widthFor(AdaptiveRegionRole.DETAIL)
     ).navBarWidthVp
   }
+}
+
+/**
+ * 通讯录页构建完成前的覆盖式骨架：切 tab 的瞬间就盖上去，
+ * 避免等页面首帧那 0.6s 的白屏；页面首行渲染后由 onContactReady 撤掉。
+ */
+
+/** 通讯录页尚未挂载时的占位骨架（首帧后很快会被真实页面替换） */
+@Builder
+function ContactSkeletonContent() {
+  Column() {
+    ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], (item: number) => {
+      Row() {
+        Circle()
+          .width(36)
+          .height(36)
+          .fill('#EDEFF2')
+        Row()
+          .width(item % 2 === 0 ? '42%' : '30%')
+          .height(12)
+          .borderRadius(6)
+          .backgroundColor('#EDEFF2')
+          .margin({ left: 12 })
+      }
+      .width('100%')
+      .height(60)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(Color.White)
+    }, (item: number) => `contact-skeleton-${item}`)
+  }
+  .width('100%')
+  .height('100%')
+  .backgroundColor('#F6F8FA')
+  .alignItems(HorizontalAlign.Start)
 }

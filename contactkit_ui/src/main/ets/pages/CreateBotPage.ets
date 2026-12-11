@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger, FileUtils , RouteNames } from '@nimkit/common';
 import { ErrorUtils, StorageRepo, UserAIBotManager } from '@nimkit/chatkit';
 import {
   AvatarColorUntil,
@@ -67,8 +67,7 @@ export struct CreateBotPage {
         const cacheDir = getContext(this).getApplicationContext().cacheDir
         const filePathSplit = filePath.split('/')
         const dir = cacheDir + '/' + filePathSplit[filePathSplit.length - 1]
-        const file = fs.openSync(filePath, fs.OpenMode.READ_ONLY)
-        fs.copyFileSync(file.fd, dir)
+        await FileUtils.copyToCache(filePath, cacheDir)
         const task = StorageRepo.createUploadFileTask({
           filePath: dir,
           sceneName: 'nim_default_profile_icon'
@@ -227,7 +226,7 @@ export struct CreateBotPage {
         .backgroundColor(Color.White)
         .onClick(() => {
           this.pathStack.pushPath({
-            name: 'EditBotNamePage',
+            name: RouteNames.EDIT_BOT_NAME_PAGE,
             param: new EditBotNameParam(this.accid, this.botName, this.avatarUrl, true),
             onPop: (popInfo) => {
               const name = popInfo.result as string

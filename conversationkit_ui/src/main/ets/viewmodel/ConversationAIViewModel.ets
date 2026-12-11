@@ -7,6 +7,7 @@
 
 import { AIRepo, ChatKitClient, ContactRepo, filterPinnedAIUsers, NEAIUserCache, UserEventRepo } from '@nimkit/chatkit'
 import { V2NIMAIUser, V2NIMUser } from '@nimsdk/base'
+import { Logger } from '@nimkit/common'
 
 @ObservedV2
 export class ConversationAIViewModel {
@@ -141,7 +142,10 @@ export class ConversationAIViewModel {
         // this.aiUsers?.sort((left, right) => this.sortConversation(a, b)) // no need to sort
       }
     } catch (e) {
-      // ignore
+      // 失败必须留痕并允许下次重试：原实现忽略错误且 hasRequestedAIUserCloudLoad 已置 true，页面生命周期内不再重试
+      const error = e as Error
+      Logger.error('ConversationKit', 'loadAIUsers failed: ' + error.message)
+      this.hasRequestedAIUserCloudLoad = false
     } finally {
       this.isLoadingAIUsers = false
     }

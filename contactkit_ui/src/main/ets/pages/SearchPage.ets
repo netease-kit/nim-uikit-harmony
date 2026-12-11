@@ -32,7 +32,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 
 // 跳转页面入口函数
 @Builder

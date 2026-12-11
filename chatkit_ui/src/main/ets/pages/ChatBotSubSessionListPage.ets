@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger , RouteNames } from '@nimkit/common';
 import { CommonEmptyResult, MatchSearchText, NECommonUtils } from '@nimkit/common';
 import { ErrorUtils } from '@nimkit/chatkit';
 import {
@@ -357,7 +357,7 @@ export struct ChatBotSubSessionListPage {
   private openSubSession(item?: ChatBotSubSessionItem): void {
     Logger.info('ChatKitUI', `${CHAT_BOT_TOPIC_LIST_PAGE_TAG} openSubSession conversationId=${this.param.conversationId} topicId=${item?.topic.topicId ?? -1} placeholder=${item === undefined}`)
     this.pathStack.pushPath({
-      name: 'ChatBotSubSessionPage',
+      name: RouteNames.CHAT_BOT_SUB_SESSION_PAGE,
       param: new ChatBotSubSessionParam(
         this.param.conversationId,
         this.param.botAccid,
@@ -384,7 +384,7 @@ export struct ChatBotSubSessionListPage {
 
   private openSettingPage(): void {
     this.pathStack.pushPath({
-      name: 'UserSettingPage',
+      name: RouteNames.USER_SETTING_PAGE,
       param: new ChatBotSubSessionSettingParam(this.param.conversationId, true)
     })
   }

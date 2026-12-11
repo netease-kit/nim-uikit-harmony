@@ -8,6 +8,7 @@
 import { Logger } from '@nimkit/common';
 import { vibrator } from '@kit.SensorServiceKit';
 import { media } from '@kit.MediaKit';
+import { resourceManager } from '@kit.LocalizationKit';
 import { audio } from '@kit.AudioKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
@@ -53,6 +54,8 @@ export class NotificationHelper {
   private static readonly MIN_NOTIFY_INTERVAL: number = 1000;
   // AVPlayer 实例
   private static avPlayer: media.AVPlayer | undefined = undefined;
+  // 当前通知音 rawfile 的 fd：getRawFd 必须配对 closeRawFd，否则每次响铃泄漏一个句柄
+  private static ringRawFd?: resourceManager.RawFileDescriptor = undefined
   // 通知 ID 计数器
   private static notificationId: number = 1000;
   // 通知渠道 ID
@@ -164,12 +167,16 @@ export class NotificationHelper {
    * @param messages 消息列表，用于检查会话级别免打扰
    */
   static async notifyNewMessage(messages?: V2NIMMessage[]): Promise<void> {
+    // 当前会话同样响铃/震动：Android 与鸿蒙既有实现都不做页内抑制，
+    // 只有系统通知由 publishNotification 按会话跳过。
+    const notifyMessages: V2NIMMessage[] = messages ?? []
     const now = Date.now();
     // 防止频繁触发
     if (now - NotificationHelper.lastNotifyTime < NotificationHelper.MIN_NOTIFY_INTERVAL) {
       return;
     }
-    NotificationHelper.lastNotifyTime = now;
+    // 注意：节流令牌要等所有抑制判定都通过后再写（见下方写令牌处），
+    // 否则被免打扰/静音压掉的消息会吃掉随后 1 秒内的真实提醒
 
     // 1. 检查系统通知开关
     const systemNotificationEnabled = await NotificationHelper.isSystemNotificationEnabled();
@@ -187,7 +194,7 @@ export class NotificationHelper {
 
     // 3. 检查会话级别免打扰（P2P/Team）
     if (messages && messages.length > 0) {
-      const hasNonMuted = await NotificationHelper.hasNonMutedMessage(messages);
+      const hasNonMuted = await NotificationHelper.hasNonMutedMessage(notifyMessages);
       if (!hasNonMuted) {
         Logger.info('ChatKit', NotificationHelper.TAG, 'All messages are from muted conversations, skip notification');
         return;
@@ -215,6 +222,9 @@ export class NotificationHelper {
       }
       return;
     }
+
+    // 到这里所有抑制判定都通过了，此时才提交节流令牌
+    NotificationHelper.lastNotifyTime = now;
 
     // 响铃模式：响铃+震动（根据用户设置）
     if (ringEnabled) {
@@ -265,11 +275,29 @@ export class NotificationHelper {
       // 使用 fdSrc 方式播放 rawfile 资源
       const context = getContext();
       const resourceManager = context.resourceManager;
+      NotificationHelper.closeRingRawFd();
       const fileDescriptor = await resourceManager.getRawFd('notification.wav');
-      
+      NotificationHelper.ringRawFd = fileDescriptor;
+
       NotificationHelper.avPlayer.fdSrc = fileDescriptor;
     } catch (error) {
       Logger.error('ChatKit', NotificationHelper.TAG, `Ring error: ${JSON.stringify(error)}`);
+    }
+  }
+
+  /**
+   * 关闭通知音 rawfile fd（幂等，异常只记日志）。
+   */
+  private static closeRingRawFd(): void {
+    const descriptor = NotificationHelper.ringRawFd;
+    if (descriptor === undefined) {
+      return
+    }
+    NotificationHelper.ringRawFd = undefined
+    try {
+      getContext().resourceManager.closeRawFd('notification.wav');
+    } catch (error) {
+      Logger.warn('ChatKit', NotificationHelper.TAG, `close raw fd error: ${JSON.stringify(error)}`);
     }
   }
 
@@ -292,9 +320,11 @@ export class NotificationHelper {
           break;
         case 'completed':
           avPlayer.stop();
+          NotificationHelper.closeRingRawFd();
           break;
         case 'stopped':
           avPlayer.reset();
+          NotificationHelper.closeRingRawFd();
           break;
         default:
           break;
@@ -439,9 +469,12 @@ export class NotificationHelper {
       const displayInfo = NotificationHelper.getNotificationDisplayInfo(message);
 
       // 创建 WantAgent
+      // 跳转类型不再用 `?? 0` 回落成 P2P：按 conversationId 解析真实类型，避免点通知进错会话
+      const resolvedConversationType = message.conversationType ??
+        ChatKitClient.nim.conversationIdUtil.parseConversationType(message.conversationId)
       const notificationWantAgent = await NotificationHelper.createWantAgent(
         message.conversationId ?? '',
-        message.conversationType ?? 0
+        resolvedConversationType
       );
 
       // 创建通知内容

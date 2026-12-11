@@ -15,6 +15,16 @@ import { systemDateTime } from '@kit.BasicServicesKit'
 const digitRegular = /[0-9]/
 const azRegular = /[A-Z]/
 
+class ContactSortEntry {
+  friend: NEUserWithFriend
+  name: string
+
+  constructor(friend: NEUserWithFriend, name: string) {
+    this.friend = friend
+    this.name = name
+  }
+}
+
 @ObservedV2
 export class ContactViewModel {
   @Trace friendList: NEUserWithFriend[] = []
@@ -101,22 +111,40 @@ export class ContactViewModel {
   // 获取好友列表
   async getFriendList(filterList: string[] = []): Promise<NEContactSection[] | undefined> {
     try {
-      let friendList: NEUserWithFriend[] = []
       const friendUserCache = NEFriendUserCache.getInstance()
       if (friendUserCache.isEmpty() || !friendUserCache.hasLoadedFriendList()) {
         await ContactRepo.getBlockList()
         await ContactRepo.getFriendList()
       }
-
-      friendList = friendUserCache.getFriendListNotInBlocklist()
-      if (friendList) {
-        this.friendList = friendList
-        const contactList = this.formatFriends(friendList, filterList)
-        this.friendSection.replaceList(contactList)
-        return contactList
-      }
+      return this.applyFriendList(filterList)
     } catch (err) {
       Logger.error('ContactKit', err)
+    }
+    return undefined
+  }
+
+  /**
+   * 登录同步完成后再拉一次好友列表：首屏可能在好友全量同步下发前就拉到空列表，
+   * 而 SDK 全量好友同步不抛事件，不重新拉取会一直显示空列表。
+   */
+  async refreshFriendList(filterList: string[] = []): Promise<NEContactSection[] | undefined> {
+    try {
+      await ContactRepo.getBlockList()
+      await ContactRepo.getFriendList()
+      return this.applyFriendList(filterList)
+    } catch (err) {
+      Logger.error('ContactKit', err)
+    }
+    return undefined
+  }
+
+  private applyFriendList(filterList: string[]): NEContactSection[] | undefined {
+    const friendList: NEUserWithFriend[] = NEFriendUserCache.getInstance().getFriendListNotInBlocklist()
+    if (friendList) {
+      this.friendList = friendList
+      const contactList = this.formatFriends(friendList, filterList)
+      this.friendSection.replaceList(contactList)
+      return contactList
     }
     return undefined
   }
@@ -124,57 +152,62 @@ export class ContactViewModel {
   // 格式化好友列表（按分组排序）
   formatFriends(friendList: NEUserWithFriend[], filterList: string[]): NEContactSection[] {
     let contactList: NEContactSection[] = []
-    let initalDict: Map<string, SelectUserWithFriend[]> = new Map<string, SelectUserWithFriend[]>()
-    let digitList: SelectUserWithFriend[] = []
-    let specialCharList: SelectUserWithFriend[] = []
+    let initalDict: Map<string, ContactSortEntry[]> = new Map<string, ContactSortEntry[]>()
+    let digitList: ContactSortEntry[] = []
+    let specialCharList: ContactSortEntry[] = []
 
-    //await Promise.all(
-    friendList.map((friend) => {
-      if (friend.user?.accountId && !filterList.includes(friend.user?.accountId)) {
-        let name = friend.showName()
-        if (name) {
-          let inital = ContactRepo.pinyinHasMap.get(name)
-          if (!inital) {
-            inital = initalLetter(name)
-            ContactRepo.pinyinHasMap.set(name, inital)
-          }
-          if (digitRegular.test(inital)) {
-            digitList.push(new SelectUserWithFriend(friend))
-          } else if (!azRegular.test(inital)) {
-            specialCharList.push(new SelectUserWithFriend(friend))
-          } else {
-            if (initalDict.get(inital)) {
-              initalDict.get(inital)?.push(new SelectUserWithFriend(friend))
-            } else {
-              initalDict.set(inital, [new SelectUserWithFriend(friend)])
-            }
-          }
+    // 每个好友只取一次展示名：分组用它、排序也用它，避免重复 showName()
+    friendList.forEach((friend: NEUserWithFriend) => {
+      const accountId = friend.user?.accountId
+      if (!accountId || filterList.includes(accountId)) {
+        return
+      }
+      const name = friend.showName()
+      if (!name) {
+        return
+      }
+      let inital = ContactRepo.pinyinHasMap.get(name)
+      if (!inital) {
+        inital = initalLetter(name)
+        ContactRepo.pinyinHasMap.set(name, inital)
+      }
+      const entry = new ContactSortEntry(friend, name)
+      if (digitRegular.test(inital)) {
+        digitList.push(entry)
+      } else if (!azRegular.test(inital)) {
+        specialCharList.push(entry)
+      } else {
+        const bucket = initalDict.get(inital)
+        if (bucket) {
+          bucket.push(entry)
+        } else {
+          initalDict.set(inital, [entry])
         }
       }
     })
-    //)
 
-    const nameSortFunc = (s1: NEUserWithFriend, s2: NEUserWithFriend) => {
-      if (
-        (s1.showName()) <
-          (s2.showName())) {
-        return -1
+    // 按已算好的展示名排序，最后才包成 SelectUserWithFriend
+    const sortAndWrap = (entries: ContactSortEntry[]): SelectUserWithFriend[] => {
+      if (entries.length > 1) {
+        entries.sort((a: ContactSortEntry, b: ContactSortEntry): number => {
+          if (a.name < b.name) {
+            return -1
+          }
+          if (a.name > b.name) {
+            return 1
+          }
+          return 0
+        })
       }
-      if (
-        (s1.showName()) >
-          (s2.showName())) {
-        return 1
-      }
-      return 0
+      return entries.map((entry: ContactSortEntry) => new SelectUserWithFriend(entry.friend))
     }
 
-    digitList.sort(nameSortFunc)
-    specialCharList.sort(nameSortFunc)
+    const digitFriends = sortAndWrap(digitList)
+    const specialCharFriends = sortAndWrap(specialCharList)
     for (const key of initalDict.keys()) {
-      let value = initalDict.get(key)
+      const value = initalDict.get(key)
       if (value) {
-        value.sort(nameSortFunc)
-        contactList.push(new NEContactSection(key, value))
+        contactList.push(new NEContactSection(key, sortAndWrap(value)))
       }
     }
 
@@ -189,7 +222,7 @@ export class ContactViewModel {
     }
 
     contactList.sort(initalSortFunc)
-    const specialList = digitList.concat(specialCharList)
+    const specialList = digitFriends.concat(specialCharFriends)
     if (specialList.length > 0) {
       contactList.push(new NEContactSection("#", specialList))
     }

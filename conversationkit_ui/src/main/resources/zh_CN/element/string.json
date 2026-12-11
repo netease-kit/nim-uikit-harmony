@@ -1,7 +1,7 @@
 {
   "string": [
     {
-      "name": "bot_scan_invalid_qr",
+      "name": "bot_scan_failed_retry",
       "value": "扫码失败，请重试"
     },
     {

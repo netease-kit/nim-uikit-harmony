@@ -5,7 +5,7 @@
  *
  */
 
-import { Logger } from '@nimkit/common';
+import { Logger, FileUtils , RouteNames } from '@nimkit/common';
 import { ErrorUtils, StorageRepo, UserAIBotManager } from '@nimkit/chatkit';
 import {
   AvatarColorUntil,
@@ -38,8 +38,7 @@ export struct EditBotPage {
         const cacheDir = getContext(this).getApplicationContext().cacheDir
         const filePathSplit = filePath.split('/')
         const dir = cacheDir + '/' + filePathSplit[filePathSplit.length - 1]
-        const file = fs.openSync(filePath, fs.OpenMode.READ_ONLY)
-        fs.copyFileSync(file.fd, dir)
+        await FileUtils.copyToCache(filePath, cacheDir)
         const task = StorageRepo.createUploadFileTask({
           filePath: dir,
           sceneName: 'nim_default_profile_icon'
@@ -198,7 +197,7 @@ export struct EditBotPage {
             .padding({ left: 16, right: 16 })
             .onClick(() => {
               this.pathStack.pushPath({
-                name: 'EditBotNamePage',
+                name: RouteNames.EDIT_BOT_NAME_PAGE,
                 param: new EditBotNameParam(this.accid, this.botName, this.avatarUrl),
                 onPop: (popInfo) => {
                   const result = popInfo.result as Record<string, string> | undefined
@@ -222,7 +221,13 @@ export struct EditBotPage {
     .backgroundColor(Color.White)
     .onReady((context: NavDestinationContext) => {
       this.pathStack = context.pathStack
-      const param = this.pathStack.getParamByName('EditBotPage')[0] as V2NIMUserAIBot | string
+      const params = this.pathStack.getParamByName('EditBotPage') as Array<V2NIMUserAIBot | string>
+      const param = params[0]
+      if (param === undefined || param === null) {
+        // 容错：路由参数缺失时直接返回，避免解引用崩溃
+        this.pathStack.pop()
+        return
+      }
       if (typeof param === 'string') {
         // 兼容旧的 accid 字符串方式
         this.accid = param

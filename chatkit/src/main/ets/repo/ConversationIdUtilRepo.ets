@@ -37,7 +37,7 @@ export class ConversationIdUtilRepo {
    * ```
    */
   static superTeamConversationId(superTeamId: string): string {
-    return ChatKitClient.nim.conversationIdUtil.teamConversationId(superTeamId)
+    return ChatKitClient.nim.conversationIdUtil.superTeamConversationId(superTeamId)
   }
 
   /**

@@ -8,6 +8,7 @@ import { Logger } from '@nimkit/common';
 import { Animator as animator, AnimatorOptions, AnimatorResult } from '@kit.ArkUI';
 import { AudioManager } from '../manager/AudioManager';
 import { contextConstant } from '@kit.AbilityKit';
+import fs from '@ohos.file.fs';
 import { AudioRecordManager } from '../manager/AudioRecordManager';
 import { AudioPlayerManager } from '../manager/AudioPlayerManager';
 import { NECommonUtils } from '@nimkit/common';
@@ -43,6 +44,8 @@ export struct NEAudioRecordView {
   maxRecordTimer: number = 60;
   private TAG: string = 'net ease Audio Record'
   private backAnimator: AnimatorResult | undefined = undefined
+  // 启动录音过程中用户已松手：启动完成后需要立即释放录音器
+  private pendingStop: boolean = false
 
   @Monitor('shouldStop')
   onShouldStopChanged() {
@@ -111,22 +114,36 @@ export struct NEAudioRecordView {
     if (!this.isPreparingRecord || this.isRecording) {
       return
     }
-    this.startRecord()
+    await this.startRecord()
   }
 
-  private startRecord() {
+  private async startRecord() {
     this.isPreparingRecord = false
     Logger.info('ChatKitUI', "net ease record start")
-    if (this.backAnimator) {
-      this.backAnimator.play()
-    }
-    this.isRecording = true;
     const context = getContext(this).getApplicationContext();
     context.area = contextConstant.AreaMode.EL1;
     const fileName = Date.now() + '.m4a'
     const filePath = context.databaseDir + '/' + fileName
     this.path = filePath
-    AudioRecordManager.instance.startRecordingProcess(filePath)
+    try {
+      await AudioRecordManager.instance.startRecordingProcess(filePath)
+    } catch (err) {
+      Logger.error('ChatKitUI', "net ease start recording failed", err)
+      await this.resetAfterStartFailed()
+      NECommonUtils.showToast($r("app.string.chat_voice_record_failed"))
+      return
+    }
+    // 启动期间用户已松手：录音器已经起来，必须立刻释放，否则麦克风会一直采集
+    if (this.pendingStop) {
+      Logger.info('ChatKitUI', "net ease record released during start, release recorder now")
+      this.pendingStop = false
+      await this.stopRecorderAndDropFile()
+      return
+    }
+    this.isRecording = true;
+    if (this.backAnimator) {
+      this.backAnimator.play()
+    }
     if (this.onRecordStart) {
       this.onRecordStart()
     }
@@ -142,7 +159,7 @@ export struct NEAudioRecordView {
     }, 1000);
   }
 
-  endRecord() {
+  async endRecord() {
     Logger.info('ChatKitUI', "net ease record stop " + this.path)
     if (this.intervalID !== undefined) {
       clearInterval(this.intervalID)
@@ -155,24 +172,66 @@ export struct NEAudioRecordView {
     if (AudioRecordManager.instance.isCancelled()) {
       Logger.info('ChatKitUI', "net ease record was cancelled, skip sending")
       AudioRecordManager.instance.setCancelled(false)
+      await this.stopRecorderAndDropFile()
       if (this.onRecordEnd) {
         this.onRecordEnd()
       }
       return
     }
     if (this.path.length > 0 && this.duration > 0) {
-      AudioRecordManager.instance.stopRecordingProcess().then(() => {
+      try {
+        await AudioRecordManager.instance.stopRecordingProcess()
         if (this.onRecordAudio) {
           Logger.info('ChatKitUI', "net ease on record audio finish " + this.path)
           this.onRecordAudio(this.path, this.duration)
         }
-      })
+      } catch (err) {
+        Logger.error('ChatKitUI', "net ease stop recording before send error", err)
+        NECommonUtils.showToast($r("app.string.chat_voice_record_failed"))
+      }
     } else {
+      await this.stopRecorderAndDropFile()
       NECommonUtils.showToast($r("app.string.chat_speak_too_short"))
     }
     if (this.onRecordEnd) {
       this.onRecordEnd()
     }
+  }
+
+  // 停止录音器并清理无效录音文件：取消 / 过短 / 启动失败三条出口共用
+  private async stopRecorderAndDropFile(): Promise<void> {
+    try {
+      await AudioRecordManager.instance.stopRecordingProcess()
+    } catch (err) {
+      Logger.error('ChatKitUI', "net ease stop recording error", err)
+    }
+    if (this.path.length > 0) {
+      try {
+        if (fs.accessSync(this.path)) {
+          fs.unlinkSync(this.path)
+          Logger.info('ChatKitUI', "net ease drop invalid record file " + this.path)
+        }
+      } catch (err) {
+        Logger.error('ChatKitUI', "net ease drop invalid record file error", this.path, err)
+      }
+    }
+    this.path = ''
+    this.duration = 0
+    this.isRecording = false
+    this.isPreparingRecord = false
+  }
+
+  // 启动失败回滚：复位 UI 状态、清计时器、停动画
+  private async resetAfterStartFailed(): Promise<void> {
+    this.pendingStop = false
+    if (this.intervalID !== undefined) {
+      clearInterval(this.intervalID)
+      this.intervalID = undefined
+    }
+    if (this.backAnimator) {
+      this.backAnimator.cancel()
+    }
+    await this.stopRecorderAndDropFile()
   }
 
   build() {
@@ -208,11 +267,14 @@ export struct NEAudioRecordView {
           } else if (event.type == TouchType.Up || event.type == TouchType.Cancel) {
             if (this.isPreparingRecord) {
               this.isPreparingRecord = false
+              this.pendingStop = true
               return
             }
             if (this.isRecording) {
               this.endRecord()
               this.isRecording = false;
+            } else {
+              this.pendingStop = true
             }
           }
         })

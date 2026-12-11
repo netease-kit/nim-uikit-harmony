@@ -40,7 +40,7 @@ export function saveLocalRevokeMessage(conversationId: string, msg: V2NIMMessage
 
 // 保存他人撤回消息到本地
 export function saveLocalRevokeMessageFormOther(conversationId: string, msgNotify: V2NIMMessageRevokeNotification,
-  edit: boolean) {
+  edit: boolean): Promise<void> {
   let currentTime = systemDateTime.getTime()
   let revokeText = getContext().resourceManager.getStringByNameSync('chat_msg_undo_tips');
   let revokeMsg = ChatKitClient.nim.messageCreator.createTextMessage(revokeText)
@@ -58,5 +58,5 @@ export function saveLocalRevokeMessageFormOther(conversationId: string, msgNotif
   revokeMsg.localExtension = JSON.stringify(localExtension)
   Logger.debug('ChatKit', 'netease saveLocalRevokeMessageFormOther:', revokeMsg.localExtension)
   let createTime = msgNotify.messageRefer.createTime + 10;
-  ChatRepo.saveLocalMessage(revokeMsg, conversationId, msgNotify.revokeAccountId, createTime)
+  return ChatRepo.saveLocalMessage(revokeMsg, conversationId, msgNotify.revokeAccountId, createTime)
 }

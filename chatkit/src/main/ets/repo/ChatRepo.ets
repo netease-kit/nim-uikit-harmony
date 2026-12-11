@@ -1,3 +1,4 @@
+import { FeatureFlags } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -22,6 +23,7 @@ import {
   V2NIMMessageQuickComment,
   V2NIMMessageQuickCommentNotification,
   V2NIMMessageRefer,
+  V2NIMMessageListener,
   V2NIMMessageRevokeNotification,
   V2NIMMessageRevokeParams,
   V2NIMMessageSearchExParams,
@@ -57,7 +59,7 @@ export class ChatRepo {
 
   /**
    * 发送消息
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static offSendMessage(receiveFn: (message: V2NIMMessage) => void) {
     ChatKitClient.nim.messageService?.off('onSendMessage', receiveFn);
@@ -65,7 +67,7 @@ export class ChatRepo {
 
   /**
    * 接受消息
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static onReceiverMessage(receiveFn: (messageList: V2NIMMessage[]) => void) {
     ChatKitClient.nim.messageService?.on('onReceiveMessages', receiveFn);
@@ -73,7 +75,7 @@ export class ChatRepo {
 
   /**
    * 接受消息
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static offReceiverMessage(receiveFn: (messageList: V2NIMMessage[]) => void) {
     ChatKitClient.nim.messageService?.off('onReceiveMessages', receiveFn);
@@ -81,7 +83,7 @@ export class ChatRepo {
 
   /**
    * 删除消息
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static onDeleteMessage(deleteFn: (messageList: V2NIMMessageDeletedNotification[]) => void) {
     ChatKitClient.nim.messageService?.on('onMessageDeletedNotifications', deleteFn);
@@ -89,7 +91,7 @@ export class ChatRepo {
 
   /**
    * 删除消息
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static offDeleteMessage(deleteFn: (messageList: V2NIMMessageDeletedNotification[]) => void) {
     ChatKitClient.nim.messageService?.off('onMessageDeletedNotifications', deleteFn);
@@ -97,7 +99,7 @@ export class ChatRepo {
 
   /**
    * 注册撤回消息监听
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static onRevokeMessage(revokeFn: (messageList: V2NIMMessageRevokeNotification[]) => void) {
     ChatKitClient.nim.messageService?.on('onMessageRevokeNotifications', revokeFn);
@@ -105,10 +107,21 @@ export class ChatRepo {
 
   /**
    * 取消注册撤回消息监听
-   * @param receiveFn 消息接受处理方法
+   * @param revokeFn 撤回消息处理方法
    */
   static offRevokeMessage(revokeFn: (messageList: V2NIMMessageRevokeNotification[]) => void) {
     ChatKitClient.nim.messageService?.off('onMessageRevokeNotifications', revokeFn);
+  }
+
+  /**
+   * 移除消息事件的全部监听
+   *
+   * 注意：会清空该事件下所有 listener（不区分注册方），调用方需确保不会误伤其他模块。
+   *
+   * @param eventName 消息事件名（可空，省略时清空消息模块全部事件监听），如 'onMessageRevokeNotifications'
+   */
+  static removeAllListeners(eventName?: keyof V2NIMMessageListener) {
+    ChatKitClient.nim.messageService?.removeAllListeners(eventName);
   }
 
   /**
@@ -176,14 +189,6 @@ export class ChatRepo {
   }
 
   /**
-   * 撤回消息
-   * @param receiveFn 消息接受处理方法
-   */
-  static removeAllListeners(revokeFn: (messageList: V2NIMMessageRevokeNotification[]) => void) {
-    ChatKitClient.nim.messageService?.removeAllListeners('onMessageRevokeNotifications');
-  }
-
-  /**
    * 查询消息
    * @param option
    * @returns
@@ -218,6 +223,9 @@ export class ChatRepo {
    * @param params 检索参数
    */
   static async searchCloudMessages(params: V2NIMMessageSearchParams): Promise<V2NIMMessage[]> {
+    if (!FeatureFlags.search) {
+      return []
+    }
     let messageList = await ChatKitClient.nim.messageService!!.searchCloudMessages(params)
     return messageList ?? [];
   }
@@ -268,28 +276,57 @@ export class ChatRepo {
     params?: V2NIMSendMessageParams,
     progress?: (percentage: number) => void
   ): Promise<V2NIMSendMessageResult | undefined> {
-    // 最终发送的消息和参数
-    let msgFinal: V2NIMMessage = message
-    let paramFinal: V2NIMSendMessageParams | undefined = params
+    const prepared = ChatRepo.prepareMessageForSend(message, conversationId, params)
+    if (prepared === undefined) {
+      // 返回 undefined 则拦截该消息不发送
+      return undefined
+    }
+    return ChatRepo.sendPreparedMessage(prepared, progress)
+  }
 
-    // 调用 beforeSend 回调，允许 demo 层修改消息和参数
-    if (ChatRepo.sendCallback) {
-      const sendParams: MessageSendParams = {
+  /**
+   * 同步执行 beforeSend 回调，允许 demo 层修改消息和参数。
+   * 返回 undefined 表示被拦截；调用方可以据此在进入网络发送前就决定后续动作（如清空输入框）。
+   */
+  static prepareMessageForSend(message: V2NIMMessage, conversationId: string,
+    params?: V2NIMSendMessageParams): MessageSendParams | undefined {
+    if (!ChatRepo.sendCallback) {
+      const originParams: MessageSendParams = {
         conversationId: conversationId,
         message: message,
         params: params
       }
-      const customParams = ChatRepo.sendCallback.beforeSend(sendParams)
-      if (customParams) {
-        msgFinal = customParams.message
-        paramFinal = customParams.params
-      } else {
-        // 返回 undefined 则拦截该消息不发送
-        return undefined
-      }
+      return originParams
     }
 
-    return ChatKitClient.nim.messageService?.sendMessage(msgFinal, conversationId, paramFinal, progress);
+    const sendParams: MessageSendParams = {
+      conversationId: conversationId,
+      message: message,
+      params: params
+    }
+    const customParams = ChatRepo.sendCallback.beforeSend(sendParams)
+    if (customParams === undefined) {
+      return undefined
+    }
+    const preparedParams: MessageSendParams = {
+      conversationId: conversationId,
+      message: customParams.message,
+      params: customParams.params
+    }
+    return preparedParams
+  }
+
+  /** 发送已通过 beforeSend 的消息，不会再触发宿主回调 */
+  static async sendPreparedMessage(prepared: MessageSendParams,
+    progress?: (percentage: number) => void): Promise<V2NIMSendMessageResult | undefined> {
+    return ChatKitClient.nim.messageService?.sendMessage(prepared.message, prepared.conversationId, prepared.params,
+      progress);
+  }
+
+  /** 回复已通过 beforeSend 的消息，不会再触发宿主回调 */
+  static async sendPreparedReplyMessage(prepared: MessageSendParams, replyMessage: V2NIMMessage,
+    progress?: (percentage: number) => void): Promise<V2NIMSendMessageResult | undefined> {
+    return ChatKitClient.nim.messageService?.replyMessage(prepared.message, replyMessage, prepared.params, progress);
   }
 
   /**
@@ -303,29 +340,12 @@ export class ChatRepo {
   static async replyMessage(message: V2NIMMessage, replyMessage: V2NIMMessage,
     params?: V2NIMSendMessageParams,
     progress?: (percentage: number) => void): Promise<V2NIMSendMessageResult | undefined> {
-    // 最终发送的消息和参数
-    let msgFinal: V2NIMMessage = message
-    let paramFinal: V2NIMSendMessageParams | undefined = params
-
-    // 调用 beforeSend 回调，允许 demo 层修改消息和参数
-    if (ChatRepo.sendCallback) {
-      const sendParams: MessageSendParams = {
-        conversationId: replyMessage.conversationId,
-        message: message,
-        params: params
-      }
-      const customParams = ChatRepo.sendCallback.beforeSend(sendParams)
-      if (customParams) {
-        msgFinal = customParams.message
-        paramFinal = customParams.params
-      } else {
-        // 返回 undefined 则拦截该消息不发送
-        return undefined
-      }
+    const prepared = ChatRepo.prepareMessageForSend(message, replyMessage.conversationId, params)
+    if (prepared === undefined) {
+      // 返回 undefined 则拦截该消息不发送
+      return undefined
     }
-
-    const res = await ChatKitClient.nim.messageService?.replyMessage(msgFinal, replyMessage, paramFinal, progress);
-    return res;
+    return ChatRepo.sendPreparedReplyMessage(prepared, replyMessage, progress)
   }
 
   /**
@@ -631,8 +651,15 @@ export class ChatRepo {
    * @param message 需要插入的消息体
    * @param conversationId 会话 ID
    */
-  static saveLocalMessage(msg: V2NIMMessage, conversationId: string, senderId: string, createTime: number) {
-    ChatKitClient.nim.messageService?.insertMessageToLocal(msg, conversationId, senderId, createTime)
+  static async saveLocalMessage(msg: V2NIMMessage, conversationId: string, senderId: string,
+    createTime: number): Promise<void> {
+    const messageService = ChatKitClient.nim.messageService
+    if (!messageService) {
+      // 服务未就绪不能静默成功：调用方（撤回提示落库）会误以为已持久化
+      throw new Error('messageService not ready')
+    }
+    // insertMessageToLocal 返回 Promise<V2NIMMessage>，这里只关心成败，保持 Promise<void> 契约
+    await messageService.insertMessageToLocal(msg, conversationId, senderId, createTime)
   }
 
   /**

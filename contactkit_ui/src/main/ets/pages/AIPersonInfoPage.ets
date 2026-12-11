@@ -12,7 +12,7 @@ import {
   CommonAvatar,
   NavigationBackBuilder,
   StringIsEmpty
-} from '@nimkit/common';
+, RouteNames } from '@nimkit/common';
 import { EditType, PersonInfoArrowItem, PersonInfoItem, PersonInfoSwitchItem } from '../model/MineInfoItem';
 import { PersonInfoViewModel } from '../viewmodel/PersonInfoViewModel';
 import { EditInfoParam } from './EditInfoPage';
@@ -22,7 +22,7 @@ import {
   ConversationOpenSource,
   ConversationRouteKey,
   ConversationRouteKind
-} from '@nimkit/conversationkit_ui';
+} from '@nimkit/common';
 
 @Builder
 export function AIPersonInfoItemBuilder(item: PersonInfoItem | PersonInfoArrowItem | PersonInfoSwitchItem) {
@@ -286,7 +286,7 @@ export struct AIPersonInfoPage {
               this.pathStack.popToName('ChatP2PPage')
               this.pathStack.popToName('ChatTeamPage')
               this.pathStack.pushPath({
-                name: 'ChatP2PPage',
+                name: RouteNames.CHAT_P2_P_PAGE,
                 param: conversationId
               })
             })

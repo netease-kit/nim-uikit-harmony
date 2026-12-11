@@ -308,6 +308,8 @@ export struct AITranslateView {
       preference.putSync(this.getLanguagePreferenceKey(), language)
       preference.flush()
     } catch (err) {
+      // 写入失败必须留痕：否则用户切换的语言只在本次会话生效，重启后静默回退
+      console.error('AITranslateView save language preference failed: ' + JSON.stringify(err))
     }
   }
 

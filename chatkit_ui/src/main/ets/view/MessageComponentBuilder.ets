@@ -4,7 +4,8 @@
  *  found in the LICENSE file.
  */
 
-import { Logger, resolveContextAction } from '@nimkit/common';
+import { Logger, resolveContextAction, resolveImageRotationFromFile } from '@nimkit/common';
+import { fileUri } from '@kit.CoreFileKit';
 import { EmojiParseType, NEEmojiParseResult } from '../manager/NEEmojiManager'
 import {
   V2NIMConversationType,
@@ -107,6 +108,21 @@ function getEmojiRenderUnits(text: string): AISearchTextRenderUnit[] {
   return units
 }
 
+
+/** 按最长边 350 解码缩略图，避免全尺寸 PixelMap 常驻内存 */
+async function decodeThumbPixelMap(source: image.ImageSource): Promise<image.PixelMap> {
+  const info = await source.getImageInfo()
+  const w = info.size.width
+  const h = info.size.height
+  const longest = Math.max(w, h)
+  if (longest <= 350) {
+    return source.createPixelMap()
+  }
+  const scale = 350 / longest
+  return source.createPixelMap({
+    desiredSize: { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) }
+  })
+}
 @ComponentV2
 struct AIMarkdownText {
   @Param
@@ -1321,13 +1337,22 @@ export struct imageBuilder {
   onMessageClick: MessageItemClick | undefined
   @Local thumbUrl?: string
   @Local url?: string
+  // 本地原图作为缩略图时按 EXIF 转正后的像素与比例，保证与大图同一套方向标准
+  @Local rotatedThumb?: image.PixelMap
+  @Local rotatedThumbRatio: number = 0
+  // CDN 缩略图不可用（如超大图被拒）时，下载原图后本地缩小得到的缩略像素
+  @Local fallbackThumb?: image.PixelMap
+  private fallbackThumbLoading: boolean = false
+  // 实际加载到的画面比例：缩略图框跟随它，避免与详情页取景不一致（被 Cover 裁掉）
+  @Local loadedRatio: number = 0
 
   build() {
     Column() {
-      Image(this.thumbUrl ?? this.url)
+      Image(this.rotatedThumb ?? this.fallbackThumb ?? (this.thumbUrl ?? this.url))
         .objectFit(ImageFit.Cover)
         .width(getImageWidth(this.message))
-        .height(getImageHeight(this.message))
+        .height(this.getDisplayRatio() > 0 ? getImageWidth(this.message) / this.getDisplayRatio() :
+        getImageHeight(this.message))
         .borderRadius(8)
         .gesture(LongPressGesture().onAction((event: GestureEvent) => {
           this.onMessageClick?.onItemLongClick?.(event, this.message)
@@ -1337,18 +1362,110 @@ export struct imageBuilder {
             this.onMessageClick?.onItemContextMenu?.(contextEvent, this.message)
           })
         })
-        .onComplete(() => {
+        .onComplete((data) => {
+          // 用实际画面比例校正气泡框，保证缩略图与详情页取景一致（方向 + 不裁切）
+          if (data && data.width > 0 && data.height > 0) {
+            this.loadedRatio = data.width / data.height
+          }
           // 图片加载完成后，缓存 PixelMap（用于预览时作为占位图）
           this.cacheThumbPixelMap()
         })
+        .onError(() => {
+          // CDN 缩略图不可用时（超大图会被 CDN 拒绝：FileTooBig）下载原图本地缩小，避免气泡空白
+          this.loadFallbackThumb()
+        })
     }
+  }
+
+  /**
+   * CDN 缩略图拿不到时（例如原图过大，CDN 直接返回 400 FileTooBig），
+   * 下载原图并在本地按缩略尺寸解码，避免图片消息渲染成空白。
+   */
+  private loadFallbackThumb(): void {
+    if (this.fallbackThumbLoading || this.fallbackThumb !== undefined || this.rotatedThumb !== undefined) {
+      return
+    }
+    const remoteUrl: string = this.message.getImageUrl()
+    if (!remoteUrl.startsWith('http')) {
+      return
+    }
+    this.fallbackThumbLoading = true
+    const httpRequest = http.createHttp()
+    httpRequest.request(remoteUrl, {
+      method: http.RequestMethod.GET,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      connectTimeout: 20000,
+      readTimeout: 60000
+    }).then((response) => {
+      if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer)) {
+        Logger.warn('ChatKitUI', 'netease image fallback download failed, code:',
+          response.responseCode, this.message.getMessageClientId())
+        return
+      }
+      const imageSource = image.createImageSource(response.result as ArrayBuffer)
+      decodeThumbPixelMap(imageSource).then((pixelMap) => {
+        this.fallbackThumb = pixelMap
+        // 同步给预览页做占位：预览默认拿服务端缩略图占位，超大图 CDN 会 400 导致打开就是空白
+        this.message.cachedThumbPixelMap = pixelMap
+        Logger.info('ChatKitUI', 'netease image fallback thumb ready:',
+          this.message.getMessageClientId())
+      }).catch((err: Error) => {
+        Logger.warn('ChatKitUI', 'netease image fallback decode failed:', err.message)
+      }).finally(() => {
+        imageSource.release()
+      })
+    }).catch((err: Error) => {
+      Logger.warn('ChatKitUI', 'netease image fallback request failed:', err.message)
+    }).finally(() => {
+      httpRequest.destroy()
+      this.fallbackThumbLoading = false
+    })
+  }
+
+  // 优先用实际加载到的比例；本地转正图在加载完成前用转正后的比例兜底
+  private getDisplayRatio(): number {
+    return this.loadedRatio > 0 ? this.loadedRatio : this.rotatedThumbRatio
   }
 
   aboutToAppear(): void {
     this.url = this.message.getImageUrl()
     this.message.getImageThumbUrl().then((thumbUrl) => {
       this.thumbUrl = thumbUrl
+      this.prepareLocalThumb(thumbUrl)
     })
+  }
+
+  /**
+   * 本地原图直接当缩略图时，解码器不会应用 EXIF，会出现"缩略图不转、大图转"的割裂，
+   * 这里和大图预览用同一套方向标准（ImageExifUtils）。
+   * 服务端缩略图本身已按 EXIF 生成，不需要再处理。
+   */
+  private async prepareLocalThumb(thumbUrl: string): Promise<void> {
+    if (!thumbUrl.startsWith('file://')) {
+      return
+    }
+    try {
+      // file:// 的 authority 是 bundleName，必须用 FileUri 解析，不能直接截字符串
+      const path: string = new fileUri.FileUri(thumbUrl).path
+      const angle: number = await resolveImageRotationFromFile(path)
+      if (angle === 0) {
+        return
+      }
+      const imageSource = image.createImageSource(path)
+      try {
+        const pixelMap = await decodeThumbPixelMap(imageSource)
+        await pixelMap.rotate(angle)
+        const info = await pixelMap.getImageInfo()
+        this.rotatedThumbRatio = info.size.width / info.size.height
+        this.rotatedThumb = pixelMap
+        // 预览打开时用它做占位图，占位图方向也要一致
+        this.message.cachedThumbPixelMap = pixelMap
+      } finally {
+        imageSource.release()
+      }
+    } catch (err) {
+      Logger.warn('ChatKitUI', 'prepareLocalThumb failed, keep original thumbnail |', thumbUrl, err)
+    }
   }
 
   /**
@@ -1356,8 +1473,8 @@ export struct imageBuilder {
    * 用于在图片预览时，网络不可用的情况下作为占位图显示，避免黑屏
    */
   private cacheThumbPixelMap(): void {
-    // 如果已经缓存过，则不再重复缓存
-    if (this.message.cachedThumbPixelMap) {
+    // 已经按 EXIF 转正过（或已缓存），不要再用未转正的像素覆盖
+    if (this.message.cachedThumbPixelMap || this.rotatedThumb !== undefined) {
       return
     }
 
@@ -1371,10 +1488,13 @@ export struct imageBuilder {
       try {
         const filePath = imageUrl.startsWith('file://') ? imageUrl.replace('file://', '') : imageUrl
         const imageSource = image.createImageSource(filePath)
-        imageSource.createPixelMap().then((pixelMap) => {
+        decodeThumbPixelMap(imageSource).then((pixelMap) => {
           this.message.cachedThumbPixelMap = pixelMap
         }).catch((err: Error) => {
           Logger.debug('ChatKitUI', 'netease cacheThumbPixelMap createPixelMap failed:', err.message)
+        }).finally(() => {
+          // 解码器用完必须释放，成功路径同样会泄漏
+          imageSource.release()
         })
       } catch (err) {
         Logger.debug('ChatKitUI', 'netease cacheThumbPixelMap failed:', err)
@@ -1390,10 +1510,12 @@ export struct imageBuilder {
         }).then((response) => {
           if (response.responseCode === 200 && response.result instanceof ArrayBuffer) {
             const imageSource = image.createImageSource(response.result)
-            imageSource.createPixelMap().then((pixelMap) => {
+            decodeThumbPixelMap(imageSource).then((pixelMap) => {
               this.message.cachedThumbPixelMap = pixelMap
             }).catch((err: Error) => {
               Logger.debug('ChatKitUI', 'netease cacheThumbPixelMap createPixelMap from http failed:', err.message)
+            }).finally(() => {
+              imageSource.release()
             })
           }
         }).catch((err: Error) => {

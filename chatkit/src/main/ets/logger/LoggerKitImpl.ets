@@ -45,8 +45,12 @@ async function writeLogger(filePath: string, level: string, label: string, messa
   const logMessage = tempStr ? `${prefix + ': ' + tempStr}\n` : `${prefix}\n`
 
   const file: fs.File = fs.openSync(filePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.APPEND)
-  fs.writeSync(file.fd, logMessage)
-  fs.closeSync(file)
+  try {
+    fs.writeSync(file.fd, logMessage)
+  } finally {
+    // 写失败（磁盘满/权限变化）也必须关闭，否则每行日志泄漏一个 fd
+    fs.closeSync(file)
+  }
 }
 
 export class LoggerKitImpl {
@@ -78,16 +82,22 @@ export class LoggerKitImpl {
   consoleLog(level: LogLevel, label: string, message: string, args: NIMEStrAnyObj[]) {
     // console log
     message = message.slice(0, 2000)
-    if (this.isOpenConsoleLog) {
-      if (level === LogLevel.Debug) {
-        Logger.debug('ChatKit', label, message, args[0].length === 0 ? '' : JSON.stringify(args[0]))
-      } else if (level === LogLevel.Info) {
-        Logger.info('ChatKit', label, message, args[0].length === 0 ? '' : JSON.stringify(args[0]))
-      } else if (level === LogLevel.Error) {
-        Logger.error('ChatKit', label, message, args[0].length === 0 ? '' : JSON.stringify(args[0]))
-      } else if (level === LogLevel.Warn) {
-        Logger.warn('ChatKit', label, message, args[0].length === 0 ? '' : JSON.stringify(args[0]))
-      }
+    if (!this.isOpenConsoleLog) {
+      return
+    }
+    // 无附加参数时 args[0] 不存在，直接解引用会抛 TypeError（诊断路径自身抛错）
+    let extra = ''
+    if (args.length > 0 && args[0] !== undefined && args[0] !== null) {
+      extra = JSON.stringify(args[0])
+    }
+    if (level === LogLevel.Debug) {
+      Logger.debug('ChatKit', label, message, extra)
+    } else if (level === LogLevel.Info) {
+      Logger.info('ChatKit', label, message, extra)
+    } else if (level === LogLevel.Error) {
+      Logger.error('ChatKit', label, message, extra)
+    } else if (level === LogLevel.Warn) {
+      Logger.warn('ChatKit', label, message, extra)
     }
   }
 
@@ -102,7 +112,14 @@ export class LoggerKitImpl {
   async checkLoggerEffectivePeriod(fileDir: string): Promise<void> {
     try {
       // 获取log list
-      if (!fs.accessSync(this.logDir)) {
+      // 目录不存在时 accessSync 会抛错，原写法直接落 catch，导致 mkdir 与 15 天淘汰都不执行
+      let dirExists = true
+      try {
+        dirExists = fs.accessSync(this.logDir)
+      } catch (accessErr) {
+        dirExists = false
+      }
+      if (!dirExists) {
         fs.mkdirSync(this.logDir, true);
       }
 
@@ -111,11 +128,12 @@ export class LoggerKitImpl {
       if (fileList.length >= LoggerKitImpl.LoggerFileEffectivePeriod) {
         fileList.sort((a, b) => a.localeCompare(b))
         let oldestName: string = fileList[0]
-        let oldestFilePath = `${fileDir} + ${oldestName}`
+        let oldestFilePath = `${fileDir}/${oldestName}`
         await fs.unlink(oldestFilePath)
       }
     } catch (e) {
-      this.write(LogLevel.Error, 'checkLoggerEffectivePeriod', `fail:${JSON.stringify(e)}, filename ${fileDir}`)
+      // 不能用 this.write 记录：它内部还会走 consoleLog，可能再次抛错，导致淘汰失败分支自身崩掉
+      Logger.error('ChatKit', 'checkLoggerEffectivePeriod', `fail:${JSON.stringify(e)}, filename ${fileDir}`)
     }
   }
 

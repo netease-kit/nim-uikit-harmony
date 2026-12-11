@@ -1,3 +1,4 @@
+import { RouteNames } from '@nimkit/common';
 /*
  * Copyright (c) 2022 NetEase, Inc. All rights reserved.
  * Use of this source code is governed by a MIT license that can be
@@ -5,12 +6,12 @@
  *
  */
 
+import { TextEditParams } from './TextEditPage'
 import { ChatKitClient, TeamRepo } from '@nimkit/chatkit'
 import {
   AvatarColorUntil,
   NavigationBackBuilder,
-  NECommonUtils,
-  TextEditParams
+  NECommonUtils
 } from '@nimkit/common'
 import {
   V2NIMTeam,
@@ -183,7 +184,7 @@ struct TeamInfoPage {
       emptyTextEnable: false
     }
     this.pathStack.pushPath({
-      name: 'TextEditPage',
+      name: RouteNames.TEXT_EDIT_PAGE,
       param: params,
       onPop: (popInfo: PopInfo) => {
         let teamName = popInfo.result as string | undefined
@@ -215,7 +216,7 @@ struct TeamInfoPage {
       showSave: this.havePermissionToEditTeamInfo()
     }
     this.pathStack.pushPath({
-      name: 'TextEditPage',
+      name: RouteNames.TEXT_EDIT_PAGE,
       param: params,
       onPop: (popInfo: PopInfo) => {
         let teamDesc = popInfo.result as string | undefined
@@ -251,7 +252,7 @@ struct TeamInfoPage {
       showSave: this.havePermissionToEditTeamInfo()
     }
     this.pathStack.pushPath({
-      name: 'TeamAvatarPage',
+      name: RouteNames.TEAM_AVATAR_PAGE,
       param: param,
       onPop: (popInfo: PopInfo) => {
         let teamAvatar = popInfo.result as string | undefined

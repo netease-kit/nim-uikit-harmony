@@ -6,7 +6,7 @@
  */
 
 import { V2NIMUser } from '@nimsdk/base';
-import { AvatarColorUntil, AvatarItem, CommonAvatar, ViewItemBuilder } from '@nimkit/common';
+import { AvatarColorUntil, AvatarItem, CommonAvatar, ViewItemBuilder , RouteNames } from '@nimkit/common';
 import { ChatKitClient, ContactRepo, IMKitConfigCenter, NEFriendUserCache } from '@nimkit/chatkit';
 import {
   resolveMineAvatarName,
@@ -113,7 +113,7 @@ export struct MinePage {
         .backgroundColor(Color.White)
         .onClick(() => {
           this.openDetail({
-            name: 'MineInfoPage'
+            name: RouteNames.MINE_INFO_PAGE
           })
         })
 
@@ -130,7 +130,7 @@ export struct MinePage {
             })
           }
           .onClick(() => {
-            this.openDetail({ name: 'SettingPage' })
+            this.openDetail({ name: RouteNames.SETTING_PAGE })
           })
 
           // 收藏（根据配置显示/隐藏）
@@ -146,7 +146,7 @@ export struct MinePage {
               })
             }
             .onClick(() => {
-              this.openDetail({ name: 'CollectionMessagePage' })
+              this.openDetail({ name: RouteNames.COLLECTION_MESSAGE_PAGE })
             })
           }
 
@@ -162,10 +162,12 @@ export struct MinePage {
             })
           }
           .onClick(() => {
-            this.openDetail({ name: 'AboutPage' })
+            this.openDetail({ name: RouteNames.ABOUT_PAGE })
           })
         }
-        .height('100%')
+        // 用 layoutWeight 吃掉头像卡之外的剩余高度：height('100%') 会让 List 在
+        // 143vp 卡片之下再占满整屏，溢出父容器把底部手势安全区铺成白色，盖住 Tab 栏底色
+        .layoutWeight(1)
         .width('100%')
         .backgroundColor(Color.White)
       }

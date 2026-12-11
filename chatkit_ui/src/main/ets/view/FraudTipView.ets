@@ -4,8 +4,7 @@
  * found in the LICENSE file.
  *
  */
-import { NECommonUtils } from '@nimkit/common';
-import { ReportWebParams } from '../pages/ReportWebPage';
+import { NECommonUtils, ReportWebParams , RouteNames } from '@nimkit/common';
 
 @ComponentV2
 export struct FraudTipView {
@@ -61,7 +60,7 @@ export struct FraudTipView {
                   title: getContext(this).resourceManager.getStringSync($r('app.string.fraud_report_action').id)
                 }
                 this.pathStack.pushPath({
-                  name: 'ReportWebPage',
+                  name: RouteNames.REPORT_WEB_PAGE,
                   param: params
                 })
 

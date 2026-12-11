@@ -10,10 +10,11 @@ import {
   DoubleAlertDialog,
   ImagesIndexModel,
   ImageViewDialog,
+  Logger,
   NavigationBackBuilder,
   NECommonUtils,
   VideoViewerDialog
-} from '@nimkit/common';
+, RouteNames } from '@nimkit/common';
 import { V2NIMMessageType } from '@nimsdk/base';
 import pasteboard from '@ohos.pasteboard';
 import {
@@ -220,7 +221,7 @@ export struct CollectionMessagePage {
   forwardMessageClick = () => {
     if (ErrorUtils.checkNetworkAndToast()) {
       this.pathStack.pushPath({
-        name: 'ConversationSelectPage',
+        name: RouteNames.CONVERSATION_SELECT_PAGE,
         param: new ConversationSelectParam([], conversationSelectLimitCount, this.forwardMessageAction)
       })
     }
@@ -261,6 +262,18 @@ export struct CollectionMessagePage {
 
   private listScroller: Scroller = new Scroller()
   private scrollIndex: number = 0
+  // 语音由全局播放器承载且消息项消失不停播，停播只能由页面隐藏/销毁兜住
+  private audioStoppedOnLeave: boolean = false
+
+  private stopAudioPlaybackOnLeave(): void {
+    if (this.audioStoppedOnLeave) {
+      return
+    }
+    this.audioStoppedOnLeave = true
+    AudioPlayerManager.instance.stopPlayAll().catch((err: Error) => {
+      Logger.warn('CollectionMessagePage', 'stop audio playback on leave failed', err)
+    })
+  }
 
   @Monitor("viewModel.topInsert")
   scrollToTop() {
@@ -342,7 +355,7 @@ export struct CollectionMessagePage {
           let data = CustomMessageUtils.dataOfCustomMessage(attachment)
           if (data as MergedMessageAttachment) {
             this.pathStack.pushPath({
-              name: 'MergeMessageDetailPage',
+              name: RouteNames.MERGE_MESSAGE_DETAIL_PAGE,
               param: data as MergedMessageAttachment
             })
           }
@@ -419,6 +432,13 @@ export struct CollectionMessagePage {
     }
     .hideTitleBar(true)
     .backgroundColor('#EFF1F4')
+    .onShown(() => {
+      this.audioStoppedOnLeave = false
+    })
+    .onHidden(() => {
+      // 收藏列表被其它页面盖住时也要停播
+      this.stopAudioPlaybackOnLeave()
+    })
     .onReady((context: NavDestinationContext) => {
       this.pathStack = context.pathStack
       let param = this.pathStack.getParamByName("CollectionMessagePage") as string[];
@@ -432,6 +452,8 @@ export struct CollectionMessagePage {
   }
 
   aboutToDisappear(): void {
+    // 页面销毁（返回上一页）时同样要停播
+    this.stopAudioPlaybackOnLeave()
     this.viewModel.onDestroy()
   }
 }

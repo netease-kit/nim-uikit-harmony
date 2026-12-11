@@ -276,8 +276,9 @@ export struct ChatAitDialog {
         .layoutWeight(1)
       }
       .width('100%')
-      .height('100%')
+      .height('60%')
       .backgroundColor('#ffFFFFFF')
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       .visibility(this.showFlag)
       .transition(TransitionEffect.OPACITY.animation({ duration: this.animationDur })
         .combine(TransitionEffect.translate({ y: 100 })))
@@ -444,7 +445,28 @@ export struct ChatAitDialog {
     this.isSearching = false
   }
 
+  private displayMembersCache: TeamMemberWithUser[] = []
+  private displayMembersCacheKey: string = ''
+
+  /** 缓存键：成员数量/群成员数/群更新时间/搜索词/可见上限/搜索状态/搜索代次 */
+  private resolveDisplayMembersCacheKey(): string {
+    return `${this.teamId}|${this.teamMemberCache.membersMap.size}|${this.team?.memberCount ?? 0}` +
+      `|${this.team?.updateTime ?? 0}|${this.searchKeyword}|${this.visibleMemberLimit}` +
+      `|${this.isSearching ? 1 : 0}|${this.searchLoadFailed ? 1 : 0}|${this.searchGeneration}`
+  }
+
   private getDisplayTeamMembers(): TeamMemberWithUser[] {
+    const cacheKey = this.resolveDisplayMembersCacheKey()
+    if (this.displayMembersCacheKey === cacheKey && this.displayMembersCache.length > 0) {
+      return this.displayMembersCache
+    }
+    const members = this.computeDisplayTeamMembers()
+    this.displayMembersCache = members
+    this.displayMembersCacheKey = cacheKey
+    return members
+  }
+
+  private computeDisplayTeamMembers(): TeamMemberWithUser[] {
     if (this.searchKeyword.trim().length > 0) {
       if (this.isSearching || this.searchLoadFailed) {
         return this.searchResults

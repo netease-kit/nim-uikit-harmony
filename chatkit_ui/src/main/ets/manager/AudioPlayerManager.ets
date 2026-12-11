@@ -143,8 +143,9 @@ export class AudioPlayerManager {
           Logger.debug('ChatKitUI', `${AudioPlayerManager.logTag}`, 'AVPlayer state stopped called.');
           avPlayer.reset(); // 调用reset接口初始化avplayer状态
           this.clearPlayingTarget()
-          if (this.onFinish) {
-            this.onFinish()
+          const finished = this.onFinish
+          if (finished) {
+            finished()
           }
           break;
         case 'released':
@@ -164,6 +165,22 @@ export class AudioPlayerManager {
         this.onFinish()
       }
     })
+  }
+
+  /**
+   * 页面/组件销毁时调用：清空回调并释放播放器，避免单例长期持有已销毁组件。
+   */
+  async dispose(): Promise<void> {
+    await this.stopPlayAll()
+    const player = this.avPlayer
+    this.avPlayer = undefined
+    if (player !== undefined) {
+      try {
+        await player.release()
+      } catch (err) {
+        Logger.warn('ChatKitUI', `${AudioPlayerManager.logTag}, release av player error`, err)
+      }
+    }
   }
 
   //设置语言播放设备
@@ -277,9 +294,25 @@ export class AudioPlayerManager {
       this.onFinish()
     }
     this.clearPlayingTarget()
+    // 回调是调用方（可能是即将销毁的组件）的闭包，停止后必须置空，否则单例一直持有
+    this.onStart = undefined
+    this.onFinish = undefined
     await this.avPlayer?.reset()
-    await this.audioRenderer?.stop()
+    // stop 之后必须 release：只 stop 会保留 native 音频流，反复播放会累积实例
+    const renderer = this.audioRenderer
     this.audioRenderer = undefined
+    if (renderer !== undefined) {
+      try {
+        await renderer.stop()
+      } catch (err) {
+        Logger.warn('ChatKitUI', `${AudioPlayerManager.logTag}, stop audio renderer error`, err)
+      }
+      try {
+        await renderer.release()
+      } catch (err) {
+        Logger.warn('ChatKitUI', `${AudioPlayerManager.logTag}, release audio renderer error`, err)
+      }
+    }
   }
 
   /**

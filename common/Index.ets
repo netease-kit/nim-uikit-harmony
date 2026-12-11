@@ -5,6 +5,15 @@
  */
 
 export { Logger } from './src/main/ets/utils/Logger';
+export { FeatureFlags } from './src/main/ets/constants/FeatureFlags';
+export { ServiceRegistry, ServiceKeys } from './src/main/ets/service/ServiceRegistry';
+
+
+export { RouteNames } from './src/main/ets/constants/RouteNames';
+
+export type { ConversationOpenHandler } from './src/main/ets/model/ConversationOpenIntent';
+
+export { ConversationRouteKind, ConversationOpenSource, ConversationRouteKey, ConversationOpenIntent, ConversationOpenRegistry, conversationOpenRegistry } from './src/main/ets/model/ConversationOpenIntent';
 
 export { BreakpointSystem, BreakPointType } from './src/main/ets/utils/BreakpointSystem';
 
@@ -66,7 +75,8 @@ export {
   resolveEffectiveAppLanguage
 } from './src/main/ets/utils/AppLanguageUtils'
 
-export { TextEditParams, TextEditPage } from './src/main/ets/pages/TextEditPage'
+
+export { ReportWebParams } from './src/main/ets/model/ReportWebParams'
 
 export { DateConst } from './src/main/ets/constants/DateConst';
 
@@ -133,3 +143,12 @@ export {
 
 export { resolveAdaptiveDetailDialogWidth } from './src/main/ets/utils/AdaptiveDialogLayout'
 export type { AdaptiveWindowListener } from './src/main/ets/utils/AdaptiveWindowManager'
+
+export {
+  resolveImageRotation,
+  resolveImageRotationFromFile,
+  readJpegOrientation,
+  parseJpegOrientation,
+  orientationNameToRotation,
+  orientationToRotation
+} from './src/main/ets/utils/ImageExifUtils'

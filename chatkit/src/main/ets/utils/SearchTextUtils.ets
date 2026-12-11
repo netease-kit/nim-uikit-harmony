@@ -79,7 +79,9 @@ export function getTeamMemberSearchRenderKey(member: TeamMemberWithUser, keyword
     normalizeSearchKeyword(keyword),
     member.friendInfo?.alias ?? '',
     member.teamMember.teamNick ?? '',
-    member.userInfo?.name ?? ''
+    member.userInfo?.name ?? '',
+    // 角色（群主/管理员/成员）决定行内的身份标签，必须参与 key，否则改角色后标签不刷新
+    member.teamMember.memberRole
   ].join('::')
 }
 

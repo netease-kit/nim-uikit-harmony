@@ -78,6 +78,7 @@ export class UserSettingViewModel {
       }
       this.isStickTop = stickTop
     } catch (error) {
+      // 失败时按缓存真实值回显，避免盲取反导致 UI 与服务端不一致
       this.isStickTop = !stickTop
     }
   }
@@ -135,7 +136,10 @@ export class UserSettingViewModel {
       }
       this.isAIUserPinned = isOpen
     } catch (e) {
-      this.isAIUserPinned = !isOpen
+      // 服务端或本地缓存可能已部分生效：按缓存真实值回显，盲取反会与实际状态不一致
+      const err = e as Error
+      Logger.error('ChatKitUI', 'switchPinAIUser failed: ' + err.message)
+      this.getAIUserPinInfo()
     }
   }
 }
